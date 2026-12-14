@@ -458,7 +458,9 @@ class BaseDataset(Dataset):
         label = deepcopy(self.labels[index])  # requires deepcopy() https://github.com/ultralytics/ultralytics/pull/1948
         label.pop("shape", None)  # shape is for rect, remove it
         crop = random.random() < self.pre_crop
-        label["img"], label["ori_shape"], label["resized_shape"] = self.load_image(index, resize=not crop)
+        label["img"], label["ori_shape"], label["resized_shape"] = (
+            self.load_image(index, resize=False) if crop else self.load_image(index)
+        )
         label = self.update_labels_info(label)
         if crop:
             self.random_crop(label)
