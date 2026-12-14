@@ -35,12 +35,13 @@ class RTDETRDataset(YOLODataset):
         >>> image, hw0, hw = dataset.load_image(0)
     """
 
-    def load_image(self, i, rect_mode=False):
+    def load_image(self, i, rect_mode=False, resize=True):
         """Load one image from dataset index 'i'.
 
         Args:
             i (int): Index of the image to load.
             rect_mode (bool, optional): Whether to use rectangular mode for batch inference.
+            resize (bool, optional): Whether to resize the image; False reads it at full resolution for pre_crop.
 
         Returns:
             im (np.ndarray): Loaded image as a NumPy array.
@@ -52,7 +53,7 @@ class RTDETRDataset(YOLODataset):
             >>> dataset = RTDETRDataset(img_path="path/to/images", data={"names": {0: "person"}})
             >>> image, hw0, hw = dataset.load_image(0)
         """
-        return super().load_image(i=i, rect_mode=rect_mode)
+        return super().load_image(i=i, rect_mode=rect_mode, resize=resize)
 
 
 class RTDETRValidator(DetectionValidator):

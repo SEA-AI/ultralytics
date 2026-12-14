@@ -150,6 +150,7 @@ class BaseDataset(Dataset):
         self.prefix = prefix
         self.fraction = get_split_fraction(fraction, "train")
         self.channels = channels
+        self.pre_crop = hyp.pre_crop if augment else 0.0  # probability of a full-resolution random crop
         self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
         self.im_files = self.get_img_files(self.img_path)
         self.labels = self.get_labels()
@@ -250,7 +251,7 @@ class BaseDataset(Dataset):
                 self.labels[i]["cls"][:] = 0
 
     def load_image(
-        self, i: int, rect_mode: bool = True, resize_short: bool = False
+        self, i: int, rect_mode: bool = True, resize_short: bool = False, resize: bool = True
     ) -> tuple[np.ndarray, tuple[int, int], tuple[int, int]]:
         """Load an image from dataset index 'i'.
 
@@ -262,6 +263,8 @@ class BaseDataset(Dataset):
             rect_mode (bool): Whether to use rectangular resizing (long side to imgsz).
             resize_short (bool): Whether to resize the shorter side (instead of the longer side) to imgsz while
                 maintaining aspect ratio. Only used when rect_mode is True.
+            resize (bool): Whether to resize the image. False reads the full-resolution image, bypassing the RAM cache
+                and mosaic buffer, which hold resized images.
 
         Returns:
             im (np.ndarray): Loaded image as a NumPy array.
@@ -272,7 +275,7 @@ class BaseDataset(Dataset):
             FileNotFoundError: If the image file is not found.
         """
         im, f, fn = self.ims[i], self.im_files[i], self.npy_files[i]
-        if im is None:  # not cached in RAM
+        if im is None or not resize:  # not cached in RAM, or full resolution requested
             if fn.exists() and (self.cache == "disk" or fn.stat().st_mtime >= Path(f).stat().st_mtime):
                 try:
                     im = np.load(fn)
@@ -296,7 +299,9 @@ class BaseDataset(Dataset):
             h0, w0 = im.shape[:2]  # orig hw
             shape = tuple(self.imgsz) if isinstance(self.imgsz, (tuple, list)) else (self.imgsz, self.imgsz)
             imgsz = max(shape)
-            if rect_mode:  # resize long side to imgsz while maintaining aspect ratio
+            if not resize:  # keep full resolution
+                pass
+            elif rect_mode:  # resize long side to imgsz while maintaining aspect ratio
                 if resize_short:  # resize short side to imgsz while maintaining aspect ratio
                     r = imgsz / min(h0, w0)  # ratio
                     if r != 1:  # if sizes are not equal
@@ -314,7 +319,8 @@ class BaseDataset(Dataset):
 
             # Add to buffer if training with augmentations
             if self.augment and self.cache != "ram":
-                self.ims[i], self.im_hw0[i], self.im_hw[i] = im, (h0, w0), im.shape[:2]  # im, hw_original, hw_resized
+                if resize:  # full-resolution images are too large to keep, buffer only the index
+                    self.ims[i], self.im_hw0[i], self.im_hw[i] = im, (h0, w0), im.shape[:2]  # im, hw_orig, hw_resized
                 self.buffer.append(i)
                 if 1 < len(self.buffer) >= self.max_buffer_length:  # prevent empty buffer
                     j = self.buffer.pop(0)
@@ -451,14 +457,47 @@ class BaseDataset(Dataset):
         """
         label = deepcopy(self.labels[index])  # requires deepcopy() https://github.com/ultralytics/ultralytics/pull/1948
         label.pop("shape", None)  # shape is for rect, remove it
-        label["img"], label["ori_shape"], label["resized_shape"] = self.load_image(index)
+        crop = random.random() < self.pre_crop
+        label["img"], label["ori_shape"], label["resized_shape"] = self.load_image(index, resize=not crop)
+        label = self.update_labels_info(label)
+        if crop:
+            self.random_crop(label)
         label["ratio_pad"] = (
             label["resized_shape"][0] / label["ori_shape"][0],
             label["resized_shape"][1] / label["ori_shape"][1],
         )  # for evaluation
         if self.rect:
             label["rect_shape"] = self.batch_shapes[self.batch[index]]
-        return self.update_labels_info(label)
+        return label
+
+    def random_crop(self, label: dict[str, Any]) -> None:
+        """Crop a random imgsz window from a full-resolution image and its instances, then fit the long side to imgsz.
+
+        Windows larger than the image shrink to the image size. Boxes are clipped to the window, and boxes left without
+        area are removed.
+
+        Args:
+            label (dict[str, Any]): Label dictionary with a full-resolution 'img', 'cls' and normalized 'instances',
+                updated in place.
+        """
+        im, instances = label["img"], label["instances"]
+        h0, w0 = im.shape[:2]
+        s = max(self.imgsz) if isinstance(self.imgsz, (tuple, list)) else self.imgsz
+        h, w = min(s, h0), min(s, w0)
+        y, x = random.randint(0, h0 - h), random.randint(0, w0 - w)
+        im = im[y : y + h, x : x + w]
+        if (r := s / max(h, w)) != 1:
+            im = cv2.resize(im, (min(math.ceil(w * r), s), min(math.ceil(h * r), s)), interpolation=cv2.INTER_LINEAR)
+        fmt = instances._bboxes.format
+        instances.convert_bbox("xyxy")
+        instances.denormalize(w0, h0)
+        instances.add_padding(-x, -y)
+        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False))
+        label["cls"] = label["cls"][instances.remove_zero_area_boxes()]
+        instances.normalize(w, h)
+        instances.convert_bbox(fmt)
+        label["img"] = im if im.ndim == 3 else im[..., None]
+        label["ori_shape"], label["resized_shape"] = (h, w), label["img"].shape[:2]
 
     def __len__(self) -> int:
         """Return the length of the labels list for the dataset."""

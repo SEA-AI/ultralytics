@@ -557,6 +557,7 @@ class DepthDataset(YOLODataset):
         """
         # NOTE: For now following arguments are not supported
         hyp.mosaic = hyp.mixup = hyp.cutmix = hyp.copy_paste = 0.0
+        self.pre_crop = 0.0  # depth maps are loaded at the resized image shape and would not follow the crop
         transforms = super().build_transforms(hyp)
         if not self.augment:
             # stretch the image instead of padding
@@ -929,6 +930,7 @@ class SemanticDataset(YOLODataset):
         self.include_class = None
         self.masks = {}  # masks of the buffered images, evicted with the image buffer
         super().__init__(*args, data=data, **kwargs)
+        self.pre_crop = 0.0  # masks are loaded at the resized image shape and would not follow the crop
 
     def update_labels(self, include_class: list[int] | None) -> None:
         """Keep selected pixel classes and synthetic polygon background; ignore other classes (255) on load.
