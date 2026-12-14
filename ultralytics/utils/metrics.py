@@ -1129,8 +1129,8 @@ class DetMetrics(SimpleClass, DataExportMixin):
 
         Args:
             names (Dict[int, str], optional): Dictionary of class names.
-            iouv (torch.Tensor, optional): The validator's 10 IoU thresholds, used to name the metric keys. Defaults
-                to 0.50:0.95.
+            iouv (torch.Tensor, optional): The validator's 10 IoU thresholds, used to name the metric keys. Defaults to
+                0.50:0.95.
         """
         self.names = names if names is not None else {}
         self.box = Metric()
