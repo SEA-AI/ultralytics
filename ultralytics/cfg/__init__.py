@@ -248,6 +248,8 @@ CFG_FRACTION_KEYS = frozenset(
         "cutmix",
         "copy_paste",
         "erasing",
+        "compression",
+        "pre_crop",
         "conf",
         "iou",
         "fraction",
