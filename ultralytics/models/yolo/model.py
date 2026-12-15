@@ -14,6 +14,7 @@ from ultralytics.engine.model import Model
 from ultralytics.models import yolo
 from ultralytics.nn.autobackend import check_class_names
 from ultralytics.nn.backends.base import BaseBackend
+from ultralytics.nn.dual_head import DualHeadModel
 from ultralytics.nn.tasks import (
     ClassificationModel,
     DepthModel,
@@ -126,6 +127,10 @@ class YOLO(Model):
                 "trainer": yolo.obb.OBBTrainer,
                 "validator": yolo.obb.OBBValidator,
                 "predictor": yolo.obb.OBBPredictor,
+            },
+            "dual": {  # detection and OBB heads on one backbone, inference only
+                "model": DualHeadModel,
+                "predictor": yolo.dual.DualPredictor,
             },
             "depth": {
                 "model": DepthModel,
