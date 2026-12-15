@@ -1,6 +1,6 @@
 # Ultralytics 🚀 AGPL-3.0 License - https://ultralytics.com/license
 
-__version__ = "8.4.184"
+__version__ = "8.4.239"
 __brand__ = "SEA.AI 🔱"
 
 import importlib
