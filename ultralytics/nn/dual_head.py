@@ -94,10 +94,12 @@ class DualHeadModel(DetectionModel):
         cfg["head"][-1][3][0] = obb.model[-1].nc  # args of the OBB head: [nc, ne]
         model = cls(cfg, ch=det.yaml.get("channels", 3), verbose=verbose)
 
-        state = det.state_dict()  # backbone, neck and Detect head
         dst = model.head_idx[1]
-        state.update({f"model.{dst}.{k}": v for k, v in obb.model[-1].state_dict().items()})  # OBB head
-        model.load_state_dict(state, strict=True)  # raises if any tensor is missing, unexpected or of another shape
+        head = obb.model[-1]  # trained OBB head as is: its cls branch width can follow the weights it was seeded from
+        head.i, head.f = model.model[dst].i, model.model[dst].f
+        model.model[dst] = head
+        # backbone, neck and Detect head; raises if any tensor is missing, unexpected or of another shape
+        model.load_state_dict({**model.state_dict(), **det.state_dict()}, strict=True)
         model.names, model.obb_names = dict(det.names), dict(obb.names)
 
         # The OBB head was trained on the backbone and neck of its own checkpoint. With a frozen backbone those equal
