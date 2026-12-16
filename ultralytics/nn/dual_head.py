@@ -98,7 +98,7 @@ class DualHeadModel(DetectionModel):
         head = obb.model[-1]  # trained OBB head as is: its cls branch width can follow the weights it was seeded from
         head.i, head.f = model.model[dst].i, model.model[dst].f
         model.model[dst] = head
-        # backbone, neck and Detect head; raises if any tensor is missing, unexpected or of another shape
+        # backbone, neck and Detect head; raises if a det tensor is unexpected or of another shape
         model.load_state_dict({**model.state_dict(), **det.state_dict()}, strict=True)
         model.names, model.obb_names = dict(det.names), dict(obb.names)
 
