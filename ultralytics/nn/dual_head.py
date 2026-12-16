@@ -10,9 +10,10 @@ from pathlib import Path
 import torch
 
 from ultralytics import __version__
-from ultralytics.nn.modules import OBB, Detect
+from ultralytics.nn.modules import OBB, SPPF, C2f, Detect
 from ultralytics.nn.tasks import BaseModel, DetectionModel, _initialize_yolo_model, load_checkpoint, yaml_model_load
 from ultralytics.utils import LOGGER
+from ultralytics.utils.checks import check_requirements
 from ultralytics.utils.torch_utils import initialize_weights
 
 
@@ -31,6 +32,7 @@ class DualHeadModel(DetectionModel):
         >>> model = DualHeadModel.from_weights("yolo26n.pt", "yolo26n-obb.pt")
         >>> detections, obbs = model(torch.zeros(1, 3, 640, 640))
         >>> model.save_checkpoint("yolo26n-dual.pt")
+        >>> model.export_onnx("yolo26n-dual.onnx")
     """
 
     def __init__(self, cfg="yolo26n-dual.yaml", ch=3, nc=None, verbose=True):
@@ -124,6 +126,76 @@ class DualHeadModel(DetectionModel):
             model.__dict__.pop(k, None)
         torch.save({"date": datetime.now().isoformat(), "version": __version__, "model": model}, path)
 
+    def export_onnx(self, path, imgsz=640, end2end=False, dynamic=False, opset=None, simplify=True):
+        """Export to ONNX with `output0` (Detect) and `output1` (OBB), as in AHOY.
+
+        Shapes are `(B, 4+nc, anchors)` and `(B, anchors, 4+nc+1)`, or `(B, max_det, 6)` and `(B, max_det, 7)` with
+        `end2end=True`, which needs TensorRT 8.5 or newer.
+
+        Args:
+            path (str | Path): Output file.
+            imgsz (int | tuple): Input size, `640` or `(h, w)`.
+            end2end (bool): Export the NMS-free heads.
+            dynamic (bool): Dynamic batch size.
+            opset (int, optional): ONNX opset, the newest supported by default.
+            simplify (bool): Simplify with onnxslim.
+
+        Returns:
+            (Path): Exported file.
+        """
+        check_requirements(["onnx>=1.12.0", *(["onnxslim>=0.1.82"] if simplify else [])])
+        import onnx
+
+        from ultralytics.utils.export.engine import best_onnx_opset, torch2onnx
+
+        h, w = (imgsz, imgsz) if isinstance(imgsz, int) else imgsz
+        model = deepcopy(self).float().eval()
+        model.end2end = end2end
+        model.fuse(verbose=False)  # also drops the unused head branch
+        anchors = sum(int(h / s) * int(w / s) for s in model.stride.tolist())
+        for m in model.modules():
+            if isinstance(m, SPPF):
+                m.export = True
+            elif isinstance(m, Detect):
+                m.export, m.format, m.dynamic, m.xyxy, m.shape = True, "onnx", dynamic, False, None
+                m.max_det = min(m.max_det, anchors)
+            elif isinstance(m, C2f):
+                m.forward = m.forward_split
+        model = _AHOYOutputs(model)
+        im = torch.zeros(1, 3, h, w)
+        model(im)  # dry run
+
+        path = Path(path)
+        torch2onnx(
+            model,
+            im,
+            path,
+            opset=opset or best_onnx_opset(onnx),
+            output_names=["output0", "output1"],
+            dynamic={k: {0: "batch"} for k in ("images", "output0", "output1")} if dynamic else None,
+        )
+        model_onnx = onnx.load(path)
+        if simplify:
+            import onnxslim
+
+            model_onnx = onnxslim.slim(model_onnx)
+        metadata = {
+            "version": __version__,
+            "task": "dual",
+            "stride": int(max(self.stride)),
+            "imgsz": [h, w],
+            "end2end": end2end,
+            "names": self.names,
+            "obb_names": self.obb_names,
+        }
+        for k, v in metadata.items():
+            meta = model_onnx.metadata_props.add()
+            meta.key, meta.value = k, str(v)
+        model_onnx.ir_version = min(model_onnx.ir_version, 10)  # for ONNX Runtime
+        onnx.save(model_onnx, path)
+        LOGGER.info(f"DualHeadModel: exported {path} ({path.stat().st_size / 1e6:.1f} MB)")
+        return path
+
     def _predict_once(self, x, profile=False, embed=None):
         """Run the backbone and neck once and both heads on the same feature maps.
 
@@ -171,3 +243,17 @@ class DualHeadModel(DetectionModel):
     def init_criterion(self):
         """Raise, as the dual-head model has no loss."""
         raise NotImplementedError("DualHeadModel is inference only and has no loss.")
+
+
+class _AHOYOutputs(torch.nn.Module):
+    """Return the OBB output as `(B, anchors, values)`, like AHOY."""
+
+    def __init__(self, model):
+        """Wrap a `DualHeadModel` prepared for export."""
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        """Transpose the OBB output unless it is end-to-end."""
+        det, obb = self.model(x)
+        return det, obb if self.model.end2end else obb.transpose(1, 2)
