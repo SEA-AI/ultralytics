@@ -96,10 +96,11 @@ class DualHeadModel(DetectionModel):
         cfg["head"][-1][3][0] = obb.model[-1].nc  # args of the OBB head: [nc, ne]
         model = cls(cfg, ch=det.yaml.get("channels", 3), verbose=verbose)
 
-        dst = model.head_idx[1]
-        head = obb.model[-1]  # trained OBB head as is: its cls branch width can follow the weights it was seeded from
-        head.i, head.f = model.model[dst].i, model.model[dst].f
-        model.model[dst] = head
+        # both trained heads as they are: a cls branch keeps the width of the weights it was seeded from (e.g. 80
+        # for a COCO start), which a head rebuilt from cfg with the trained class count does not have
+        for dst, head in zip(model.head_idx, (det.model[-1], obb.model[-1])):
+            head.i, head.f = model.model[dst].i, model.model[dst].f
+            model.model[dst] = head
         # backbone, neck and Detect head; raises if a det tensor is unexpected or of another shape
         model.load_state_dict({**model.state_dict(), **det.state_dict()}, strict=True)
         model.names, model.obb_names = dict(det.names), dict(obb.names)
