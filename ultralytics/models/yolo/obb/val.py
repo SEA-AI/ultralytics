@@ -11,7 +11,7 @@ import torch
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics, batch_probiou
+from ultralytics.utils.metrics import OBBMetrics, batch_probiou, ea_score
 from ultralytics.utils.nms import TorchNMS
 from ultralytics.utils.plotting import plot_images
 
@@ -58,7 +58,7 @@ class OBBValidator(DetectionValidator):
         """
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
-        self.metrics = OBBMetrics(iouv=self.iouv)
+        self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
         """Initialize evaluation metrics for YOLO obb validation.
@@ -70,6 +70,25 @@ class OBBValidator(DetectionValidator):
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
+
+    def get_desc(self) -> str:
+        """Return a formatted string summarizing class metrics of YOLO model."""
+        return super().get_desc() + ("" if self.metrics.ea is None else f"{'EA':>11}")
+
+    def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
+        """Return the correct prediction matrix, and the EA-score of the most confident box if `horizon` is on.
+
+        A missed horizon scores 0. Images without a horizon label are not scored.
+        """
+        stat = super()._process_batch(preds, batch)
+        if self.metrics.ea is not None:
+            ea = np.zeros(min(len(batch["cls"]), 1))
+            if len(ea) and len(preds["cls"]):
+                target = self.scale_preds(batch, batch)["bboxes"]
+                pred = self.scale_preds(preds, batch)["bboxes"][preds["conf"].argmax()][None]
+                ea[0] = ea_score(target, pred, batch["ori_shape"]).max().item()
+            stat["ea"] = ea
+        return stat
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
         """Postprocess OBB predictions.

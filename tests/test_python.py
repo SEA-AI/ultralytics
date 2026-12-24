@@ -2001,6 +2001,32 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_ea_score():
+    """EA-score must match hand-computed values and ignore box length, width/height order and direction."""
+    from ultralytics.utils.metrics import ea_score
+
+    target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
+    preds = torch.tensor(
+        [
+            [100.0, 256.0, 50.0, 5.0, np.pi],  # same line: short, reversed
+            [320.0, 256.0, 20.0, 640.0, np.pi / 2],  # same line: width and height swapped
+            [320.0, 307.2, 640.0, 20.0, 0.0],  # 10% of the image height lower
+            [320.0, 256.0, 640.0, 20.0, np.pi / 18],  # 10 degrees of roll
+            [320.0, 256.0, 20.0, 640.0, 0.0],  # perpendicular
+        ]
+    )
+    expected = torch.tensor([[1.0, 1.0, 0.9**2, (8 / 9) ** 2, 0.0]])
+    assert torch.allclose(ea_score(target, preds, (512, 640)), expected, atol=1e-4)
+
+
+def test_horizon_val():
+    """Horizon validation of the sub-nano model must report EA-score as fitness, and leave plain OBB metrics as is."""
+    model = YOLO("yolo26p-horizon-obb.yaml")
+    results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
+    assert "metrics/EA(B)" not in results[False].results_dict
+    assert results[True].results_dict["metrics/EA(B)"] == results[True].fitness
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""

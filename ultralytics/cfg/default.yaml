@@ -138,7 +138,7 @@ erasing: 0.4 # (float) random erasing probability for classification (0.0–1.0)
 fill_value: 114 # (int) fill value for letterbox & mosaic (default 114)
 compression: 0.0 # (float) JPEG compression probability, quality 50-100 (ignored with custom augmentations)
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
-horizon: False # (bool) plot OBB predictions as horizon lines instead of standard rotated boxes
+horizon: False # (bool) treat OBB as horizon lines: plot lines, and report EA-score as a val metric and as fitness
 
 # Custom config.yaml ---------------------------------------------------------------------------------------------------
 cfg: # (str, optional) path to a config.yaml that overrides defaults

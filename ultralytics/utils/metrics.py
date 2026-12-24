@@ -346,6 +346,41 @@ def probiou(
     return iou
 
 
+def ea_score(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:
+    """Calculate the EA-score between the long axes of oriented boxes, each extended to the image border.
+
+    The score is ((1 - angle / 90°) * (1 - midpoint distance))². Midpoints are normalized by the image width and height.
+    The angle is measured in pixels, so it equals the camera roll error at any aspect ratio.
+
+    Args:
+        obb1 (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
+        obb2 (torch.Tensor): Boxes of shape (M, 5) in xywhr format, in pixels.
+        shape (tuple[int, int]): Image height and width.
+
+    Returns:
+        (torch.Tensor): A tensor of shape (N, M) with scores from 0 to 1.
+
+    References:
+        https://arxiv.org/abs/2003.04676
+    """
+    wh = obb1.new_tensor((shape[1], shape[0]))
+
+    def line(obb):
+        """Return the normalized midpoint of the line inside the image, and its angle."""
+        ctr, r = obb[:, :2], obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
+        d = torch.stack((r.cos(), r.sin()), -1)
+        d = torch.where(d.abs() < 1e-6, 1e-6, d)  # axis-aligned lines never meet two of the borders
+        t = torch.stack((-ctr / d, (wh - ctr) / d))  # distance along the line to each border
+        t = (t.amin(0).amax(-1, keepdim=True) + t.amax(0).amin(-1, keepdim=True)) / 2
+        return (ctr + t * d) / wh, r
+
+    (mid1, r1), (mid2, r2) = line(obb1), line(obb2)
+    angle = (r1[:, None] - r2[None]).abs() % math.pi
+    angle = torch.minimum(angle, math.pi - angle) / (math.pi / 2)
+    dist = (mid1[:, None] - mid2[None]).norm(dim=-1).clamp(max=1)
+    return ((1 - angle) * (1 - dist)) ** 2
+
+
 def batch_probiou(obb1: torch.Tensor | np.ndarray, obb2: torch.Tensor | np.ndarray, eps: float = 1e-7) -> torch.Tensor:
     """Calculate the probabilistic IoU between oriented bounding boxes.
 
@@ -1529,16 +1564,48 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
+        ea (float | None): Mean EA-score over images with a horizon label, or None if `horizon` is off.
     """
 
-    def __init__(self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None) -> None:
+    def __init__(
+        self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None, horizon: bool = False
+    ) -> None:
         """Initialize an OBBMetrics instance with class names.
 
         Args:
             names (dict[int, str], optional): Dictionary of class names.
             iouv (torch.Tensor, optional): The validator's IoU thresholds, used to name the metric keys.
+            horizon (bool): Whether to report the EA-score and use it as fitness.
         """
         DetMetrics.__init__(self, names, iouv)
+        self.ea = 0.0 if horizon else None
+        if horizon:
+            self.stats["ea"] = []
+
+    def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
+        """Process OBB metrics and average the EA-score, see `DetMetrics.process`."""
+        stats = super().process(save_dir, plot, on_plot)
+        if self.ea is not None:
+            self.ea = float(stats["ea"].mean()) if len(stats["ea"]) else 0.0
+        return stats
+
+    @property
+    def keys(self) -> list[str]:
+        """Return a list of keys for accessing specific metrics."""
+        return super().keys + ([] if self.ea is None else ["metrics/EA(B)"])
+
+    def mean_results(self) -> list[float]:
+        """Return mean precision, recall, mAP50, mAP50-95, and the EA-score if `horizon` is on."""
+        return super().mean_results() + ([] if self.ea is None else [self.ea])
+
+    def class_result(self, i: int) -> tuple[float, ...]:
+        """Return the box results of a class, and the EA-score of all classes if `horizon` is on."""
+        return super().class_result(i) + (() if self.ea is None else (self.ea,))
+
+    @property
+    def fitness(self) -> float:
+        """Return the EA-score if `horizon` is on, otherwise the fitness of the boxes."""
+        return super().fitness if self.ea is None else self.ea
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):
