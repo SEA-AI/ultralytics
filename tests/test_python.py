@@ -2001,9 +2001,9 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
-def test_ea_score():
-    """EA-score must match hand-computed values and ignore box length, width/height order and direction."""
-    from ultralytics.utils.metrics import ea_score
+def test_horizon_errors():
+    """Horizon errors must match hand-computed values and ignore box length, width/height order and direction."""
+    from ultralytics.utils.metrics import horizon_errors
 
     target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
     preds = torch.tensor(
@@ -2011,20 +2011,35 @@ def test_ea_score():
             [100.0, 256.0, 50.0, 5.0, np.pi],  # same line: short, reversed
             [320.0, 256.0, 20.0, 640.0, np.pi / 2],  # same line: width and height swapped
             [320.0, 307.2, 640.0, 20.0, 0.0],  # 10% of the image height lower
-            [320.0, 256.0, 640.0, 20.0, np.pi / 18],  # 10 degrees of roll
-            [320.0, 256.0, 20.0, 640.0, 0.0],  # perpendicular
+            [320.0, 256.0, 640.0, 20.0, np.pi / 4],  # 45 degrees of roll
+            [320.0, 256.0, 640.0, 20.0, np.pi - np.pi / 4],  # 45 degrees of roll the other way
         ]
     )
-    expected = torch.tensor([[1.0, 1.0, 0.9**2, (8 / 9) ** 2, 0.0]])
-    assert torch.allclose(ea_score(target, preds, (512, 640)), expected, atol=1e-4)
+    error, offset, roll = horizon_errors(target, preds, (512, 640))
+    assert torch.allclose(error, torch.tensor([[0.0, 0.0, 10.0, 62.5, 62.5]]), atol=1e-3)
+    assert torch.allclose(offset, torch.tensor([[0.0, 0.0, 10.0, 0.0, 0.0]]), atol=1e-3)
+    assert torch.allclose(roll, torch.tensor([[0.0, 0.0, 0.0, 45.0, 45.0]]), atol=1e-3)
+
+
+def test_horizon_metrics():
+    """A missed horizon must count as a failure in the AUC, and be left out of the percentiles."""
+    from ultralytics.utils.metrics import OBBMetrics
+
+    metrics = OBBMetrics({0: "horizon"}, horizon=True)
+    half = metrics.HORIZON_MAX_ERROR / 2
+    errors = np.array([[0.0, 0.0, 0.0], [half, 4.0, 1.0], [np.inf, np.inf, np.inf], [50.0, 4.0, 1.0]])
+    metrics.stats = {k: [np.zeros((0, 10)) if k == "tp" else np.zeros(0)] for k in metrics.stats}
+    metrics.stats["horizon"] = [errors]
+    metrics.process()
+    assert metrics.horizon == pytest.approx({"AUC": 1.5 / 4, "Offset95": 4.0, "Roll95": 1.0, "Missed": 25.0})
 
 
 def test_horizon_val():
-    """Horizon validation of the sub-nano model must report EA-score as fitness, and leave plain OBB metrics as is."""
+    """Horizon validation of the sub-nano model must report the horizon AUC as fitness, and leave plain OBB metrics as is."""
     model = YOLO("yolo26p-horizon-obb.yaml")
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
-    assert "metrics/EA(B)" not in results[False].results_dict
-    assert results[True].results_dict["metrics/EA(B)"] == results[True].fitness
+    assert "metrics/AUC(B)" not in results[False].results_dict
+    assert results[True].results_dict["metrics/AUC(B)"] == results[True].fitness
 
 
 @pytest.mark.parametrize("augment", [False, True])

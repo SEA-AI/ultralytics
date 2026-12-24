@@ -346,11 +346,8 @@ def probiou(
     return iou
 
 
-def ea_score(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> torch.Tensor:
-    """Calculate the EA-score between the long axes of oriented boxes, each extended to the image border.
-
-    The score is ((1 - angle / 90°) * (1 - midpoint distance))². Midpoints are normalized by the image width and height.
-    The angle is measured in pixels, so it equals the camera roll error at any aspect ratio.
+def horizon_errors(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> tuple[torch.Tensor, ...]:
+    """Calculate the horizon error, offset and roll error between the long axes of oriented boxes.
 
     Args:
         obb1 (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
@@ -358,27 +355,26 @@ def ea_score(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> 
         shape (tuple[int, int]): Image height and width.
 
     Returns:
-        (torch.Tensor): A tensor of shape (N, M) with scores from 0 to 1.
+        error (torch.Tensor): Largest vertical distances between the lines inside the image, of shape (N, M), in % of
+            the image height.
+        offset (torch.Tensor): Vertical distances at the center column, of shape (N, M), in % of the image height.
+        roll (torch.Tensor): Angles of shape (N, M), from 0 to 90 degrees.
 
     References:
-        https://arxiv.org/abs/2003.04676
+        https://arxiv.org/abs/1604.02129
     """
-    wh = obb1.new_tensor((shape[1], shape[0]))
+    h, w = shape
 
     def line(obb):
-        """Return the normalized midpoint of the line inside the image, and its angle."""
-        ctr, r = obb[:, :2], obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
-        d = torch.stack((r.cos(), r.sin()), -1)
-        d = d.masked_fill(d.abs() < 1e-6, 1e-6)  # axis-aligned lines never meet two of the borders
-        t = torch.stack((-ctr / d, (wh - ctr) / d))  # distance along the line to each border
-        t = (t.amin(0).amax(-1, keepdim=True) + t.amax(0).amin(-1, keepdim=True)) / 2
-        return (ctr + t * d) / wh, r
+        """Return the height of the line at the left border, center column and right border, and its angle."""
+        r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
+        cols = obb.new_tensor((0, w / 2, w))
+        return obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None], r
 
-    (mid1, r1), (mid2, r2) = line(obb1), line(obb2)
-    angle = (r1[:, None] - r2[None]).abs() % math.pi
-    angle = torch.minimum(angle, math.pi - angle) / (math.pi / 2)
-    dist = (mid1[:, None] - mid2[None]).norm(dim=-1).clamp(max=1)
-    return ((1 - angle) * (1 - dist)) ** 2
+    (y1, r1), (y2, r2) = line(obb1), line(obb2)
+    dist = (y1[:, None] - y2[None]).abs() * (100 / h)  # largest at one of the borders
+    roll = (r1[:, None] - r2[None]).abs() % math.pi
+    return dist.amax(-1), dist[..., 1], torch.minimum(roll, math.pi - roll) * (180 / math.pi)
 
 
 def batch_probiou(obb1: torch.Tensor | np.ndarray, obb2: torch.Tensor | np.ndarray, eps: float = 1e-7) -> torch.Tensor:
@@ -1564,8 +1560,14 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
-        ea (float | None): Mean EA-score over images with a horizon label, or None if `horizon` is off.
+        horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
+            AUC is the area under the cumulative curve of the horizon error, up to `HORIZON_MAX_ERROR`. Offset95 and
+            Roll95 are the 95th-percentile offset (% of the image height) and roll (degrees) of the horizons found.
+            Missed is the percentage without a box of at least `HORIZON_CONF`, which count as failures in the AUC.
     """
+
+    HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
+    HORIZON_MAX_ERROR = 2.0  # % of the image height
 
     def __init__(
         self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None, horizon: bool = False
@@ -1575,37 +1577,41 @@ class OBBMetrics(DetMetrics):
         Args:
             names (dict[int, str], optional): Dictionary of class names.
             iouv (torch.Tensor, optional): The validator's IoU thresholds, used to name the metric keys.
-            horizon (bool): Whether to report the EA-score and use it as fitness.
+            horizon (bool): Whether to report horizon metrics and use the AUC as fitness.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.ea = 0.0 if horizon else None
+        self.horizon = dict.fromkeys(("AUC", "Offset95", "Roll95", "Missed"), 0.0) if horizon else None
         if horizon:
-            self.stats["ea"] = []
+            self.stats["horizon"] = []
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
-        """Process OBB metrics and average the EA-score, see `DetMetrics.process`."""
+        """Process OBB metrics and summarize the horizon errors, see `DetMetrics.process`."""
         stats = super().process(save_dir, plot, on_plot)
-        if self.ea is not None:
-            self.ea = float(stats["ea"].mean()) if len(stats["ea"]) else 0.0
+        if self.horizon is not None and len(stats["horizon"]):
+            error, *errors = stats["horizon"].T  # infinite if missed
+            found = np.isfinite(error)
+            auc = (1 - error / self.HORIZON_MAX_ERROR).clip(0).mean()
+            p95 = [np.percentile(x[found], 95) if found.any() else np.nan for x in errors]
+            self.horizon = dict(zip(self.horizon, map(float, (auc, *p95, 100 * (1 - found.mean())))))
         return stats
 
     @property
     def keys(self) -> list[str]:
         """Return a list of keys for accessing specific metrics."""
-        return super().keys + ([] if self.ea is None else ["metrics/EA(B)"])
+        return super().keys + [f"metrics/{k}(B)" for k in self.horizon or ()]
 
     def mean_results(self) -> list[float]:
-        """Return mean precision, recall, mAP50, mAP50-95, and the EA-score if `horizon` is on."""
-        return super().mean_results() + ([] if self.ea is None else [self.ea])
+        """Return mean precision, recall, mAP50, mAP50-95, and the horizon metrics if they are on."""
+        return super().mean_results() + list((self.horizon or {}).values())
 
     def class_result(self, i: int) -> tuple[float, ...]:
-        """Return the box results of a class, and the EA-score of all classes if `horizon` is on."""
-        return super().class_result(i) + (() if self.ea is None else (self.ea,))
+        """Return the box results of a class, and the horizon metrics of all classes if they are on."""
+        return super().class_result(i) + tuple((self.horizon or {}).values())
 
     @property
     def fitness(self) -> float:
-        """Return the EA-score if `horizon` is on, otherwise the fitness of the boxes."""
-        return super().fitness if self.ea is None else self.ea
+        """Return the horizon AUC if horizon metrics are on, otherwise the fitness of the boxes."""
+        return super().fitness if self.horizon is None else self.horizon["AUC"]
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):

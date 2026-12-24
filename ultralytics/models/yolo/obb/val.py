@@ -11,7 +11,7 @@ import torch
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics, batch_probiou, ea_score
+from ultralytics.utils.metrics import OBBMetrics, batch_probiou, horizon_errors
 from ultralytics.utils.nms import TorchNMS
 from ultralytics.utils.plotting import plot_images
 
@@ -73,21 +73,22 @@ class OBBValidator(DetectionValidator):
 
     def get_desc(self) -> str:
         """Return a formatted string summarizing class metrics of YOLO model."""
-        return super().get_desc() + ("" if self.metrics.ea is None else f"{'EA':>11}")
+        return super().get_desc() + "".join(f"{k:>11}" for k in self.metrics.horizon or ())
 
     def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
-        """Return the correct prediction matrix, and the EA-score of the most confident box if `horizon` is on.
+        """Return the correct prediction matrix, and the errors of the most confident box if horizon metrics are on.
 
-        A missed horizon scores 0. Images without a horizon label are not scored.
+        A missed horizon has infinite errors. Images without a horizon label are not scored.
         """
         stat = super()._process_batch(preds, batch)
-        if self.metrics.ea is not None:
-            ea = np.zeros(min(len(batch["cls"]), 1))
-            if len(ea) and len(preds["cls"]):
+        if self.metrics.horizon is not None:
+            errors = np.full((min(len(batch["cls"]), 1), 3), np.inf)
+            if len(errors) and (preds["conf"] >= self.metrics.HORIZON_CONF).any():
                 target = self.scale_preds(batch, batch)["bboxes"]
                 pred = self.scale_preds(preds, batch)["bboxes"][preds["conf"].argmax()][None]
-                ea[0] = ea_score(target, pred, batch["ori_shape"]).max().item()
-            stat["ea"] = ea
+                errs = torch.cat(horizon_errors(target, pred, batch["ori_shape"]), 1)
+                errors[0] = errs[errs[:, 0].argmin()].cpu().numpy()  # closest label
+            stat["horizon"] = errors
         return stat
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
