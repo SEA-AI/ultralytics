@@ -369,7 +369,7 @@ def ea_score(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> 
         """Return the normalized midpoint of the line inside the image, and its angle."""
         ctr, r = obb[:, :2], obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
         d = torch.stack((r.cos(), r.sin()), -1)
-        d = torch.where(d.abs() < 1e-6, 1e-6, d)  # axis-aligned lines never meet two of the borders
+        d = d.masked_fill(d.abs() < 1e-6, 1e-6)  # axis-aligned lines never meet two of the borders
         t = torch.stack((-ctr / d, (wh - ctr) / d))  # distance along the line to each border
         t = (t.amin(0).amax(-1, keepdim=True) + t.amax(0).amin(-1, keepdim=True)) / 2
         return (ctr + t * d) / wh, r
