@@ -533,52 +533,24 @@ class Annotator:
             color (tuple, optional): Line and label background color.
             txt_color (tuple, optional): Label text color.
         """
+        self._to_numpy()
         txt_color = self.get_txt_color(color, txt_color)
-        if isinstance(line, torch.Tensor):
-            line = line.tolist()
-
-        p1, p2 = line[0], line[1]
-        mid_x = (p1[0] + p2[0]) / 2
-        mid_y = (p1[1] + p2[1]) / 2
-
-        if self.pil:
-            self.draw.line((tuple(p1), tuple(p2)), fill=color, width=self.lw)
-            if label:
-                w, h = self.font.getsize(label)
-                label_pos = (int(mid_x - w / 2), int(mid_y - h - 5))
-                label_pos = (
-                    max(0, min(label_pos[0], self.im.size[0] - w)),
-                    label_pos[1],
-                )
-                self.draw.rectangle(
-                    (label_pos[0], label_pos[1], label_pos[0] + w + 1, label_pos[1] + h + 1),
-                    fill=color,
-                )
-                self.draw.text(label_pos, label, fill=txt_color, font=self.font)
-        else:
-            p1 = (int(p1[0]), int(p1[1]))
-            p2 = (int(p2[0]), int(p2[1]))
-            cv2.line(self.im, p1, p2, color, thickness=self.lw, lineType=cv2.LINE_AA)
-            if label:
-                w, h = cv2.getTextSize(label, 0, fontScale=self.sf, thickness=self.tf)[0]
-                h += 3
-                label_p1 = (int(mid_x - w / 2), int(mid_y - 5))
-                label_p1 = (
-                    max(0, min(label_p1[0], self.im.shape[1] - w)),
-                    label_p1[1],
-                )
-                label_p2 = (label_p1[0] + w, label_p1[1] - h)
-                cv2.rectangle(self.im, label_p1, label_p2, color, -1, cv2.LINE_AA)
-                cv2.putText(
-                    self.im,
-                    label,
-                    (label_p1[0], label_p1[1] - 2),
-                    0,
-                    self.sf,
-                    txt_color,
-                    thickness=self.tf,
-                    lineType=cv2.LINE_AA,
-                )
+        (x1, y1), (x2, y2) = line.tolist() if isinstance(line, torch.Tensor) else line
+        cv2.line(self.im, (int(x1), int(y1)), (int(x2), int(y2)), color, thickness=self.lw, lineType=cv2.LINE_AA)
+        if label:
+            if self.pil:
+                patch = _label_patch(self.font, label, tuple(color), tuple(txt_color))
+                h, w = patch.shape[:2]
+            else:
+                w, h = cv2.getTextSize(label, 0, fontScale=self.sf, thickness=self.tf)[0]  # text width, height
+                h += 3  # add pixels to pad text
+            x = max(0, min(int((x1 + x2 - w) / 2), self.im.shape[1] - w))
+            y = int((y1 + y2) / 2 - 5)  # label bottom, just above the line midpoint
+            if self.pil:
+                self._draw(x, y - h, patch)
+            else:
+                cv2.rectangle(self.im, (x, y), (x + w, y - h), color, -1, cv2.LINE_AA)
+                cv2.putText(self.im, label, (x, y - 2), 0, self.sf, txt_color, thickness=self.tf, lineType=cv2.LINE_AA)
 
     def horizon(self, line, box, label: str = "", color: tuple = (128, 128, 128), *, label_on: str = "line"):
         """Draw a horizon line and optional OBB box (black). Label is placed on the line or box."""
