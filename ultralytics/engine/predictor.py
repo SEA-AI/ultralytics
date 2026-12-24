@@ -26,6 +26,7 @@ Usage - formats:
                          yolo26n.pb                 # TensorFlow GraphDef
                          yolo26n_edgetpu.tflite     # TensorFlow Edge TPU
                          yolo26n.tflite             # LiteRT
+                         yolo26n_nxp.tflite         # NXP
                          yolo26n_paddle_model       # PaddlePaddle
                          yolo26n.mnn                # MNN
                          yolo26n_ncnn_model         # NCNN
@@ -39,6 +40,7 @@ Usage - formats:
                          yolo26n_ascend_model       # Huawei Ascend
                          yolo26n_xilinx_model       # AMD Xilinx
                          yolo26n_stedgeai.onnx      # ST Edge AI
+                         yolo26n_axera_model        # AXERA
 """
 
 from __future__ import annotations
@@ -130,7 +132,9 @@ class BasePredictor:
         txt_path (Path): Path to save text results.
         _lock (threading.Lock): Lock for thread-safe inference.
         scale_fill (bool): Whether pre_transform stretches images to imgsz instead of letterboxing them.
+        default_conf (float): Confidence threshold used when the `conf` argument is unset.
         default_iou (float): NMS IoU threshold used when the `iou` argument is unset.
+        default_max_det (int): Maximum detections per image used when the `max_det` argument is unset.
 
     Methods:
         preprocess: Prepare input image before inference.
@@ -148,7 +152,9 @@ class BasePredictor:
     """
 
     scale_fill = False
+    default_conf = 0.25
     default_iou = PREDICT_IOU
+    default_max_det = PREDICT_MAX_DET
 
     def __init__(
         self,
@@ -164,9 +170,10 @@ class BasePredictor:
             _callbacks (dict, optional): Dictionary of callback functions.
         """
         self.args = get_cfg(cfg, overrides)
+        self.args.mode = "track" if self.args.mode == "track" else "predict"  # keep track mode so tracker callbacks run
         self.save_dir = get_save_dir(self.args)
         if self.args.conf is None:
-            self.args.conf = 0.25  # default conf=0.25
+            self.args.conf = self.default_conf
         if self.args.iou is None:
             self.args.iou = self.default_iou
         self.done_warmup = False
@@ -179,7 +186,7 @@ class BasePredictor:
         self.imgsz = None
         self.device = None
         self.dataset = None
-        self.vid_writer = {}  # dict of {save_path: video_writer, ...}
+        self.vid_writer, self._writer, self._writing = {}, None, None  # writers by save path, loop's encoder
         self.plotted_img = None
         self.source_type = None
         self.seen = 0
@@ -412,12 +419,15 @@ class BasePredictor:
                 self.args = cfg
             if self.args.verbose:
                 LOGGER.info("")
+            if self.args.conf is None:
+                self.args.conf = self.default_conf
             if self.args.iou is None:  # Model.predict resets a reused predictor's args to the defaults
                 self.args.iou = self.default_iou
-            if self.args.max_det is None:
-                self.args.max_det = PREDICT_MAX_DET
             if self.model is None:
                 self.setup_model(model)
+            if self.args.max_det is None:
+                saved = getattr(self.model.model, "ckpt_max_det", None) if self.model.format == "pt" else None
+                self.args.max_det = max(self.default_max_det, saved or 0)
             if not getattr(self.model, "base_model", True) and (
                 unsupported := [k for k in ("augment", "embed", "visualize") if getattr(self.args, k)]
             ):
@@ -448,12 +458,15 @@ class BasePredictor:
             if (  # overlap loading with inference; each batch carries a snapshot of the loader's mode, frame and fps
                 (self.device.type == "cuda" or getattr(self.model, "prefetch", False))
                 and isinstance(dataset, LoadImagesAndVideos)
+                and not any(getattr(dataset, "pdf_flag", ()))  # PDFium requires serial calls on the calling thread
                 and (dataset.nf > dataset.ni or len(dataset) > 1)
             ):
                 batches = _prefetch((batch, copy(dataset)) for batch in dataset)
             try:
-                if self.args.tile and (self.source_type.tensor or self.args.embed or self.args.visualize):
-                    raise ValueError("tile requires image/video sources without embed or visualize.")
+                if self.args.tile and (
+                    self.source_type.tensor or self.args.embed or self.args.visualize or self.args.task == "ocr"
+                ):
+                    raise ValueError("tile requires image/video sources without embed, visualize, or task='ocr'.")
                 self.run_callbacks("on_predict_start")
                 tile_results, tile_windows = [], []
                 for batch, snapshot, tile_context in self._batches(batches):
@@ -539,8 +552,7 @@ class BasePredictor:
             finally:  # also runs when a stream=True consumer abandons the generator or an error aborts the loop
                 self._writer.shutdown()  # finish the last frame before releasing its video writer
                 for v in self.vid_writer.values():
-                    if isinstance(v, cv2.VideoWriter):
-                        v.release()
+                    v.release()
                 batches.close()  # stop the prefetch worker before releasing the capture it reads
                 if hasattr(dataset, "close"):  # stop LoadStreams threads and release source captures
                     dataset.close()
@@ -620,16 +632,17 @@ class BasePredictor:
             frame = int(match[1]) if match else None  # None if frame undetermined
 
         key = p if self.dataset.mode == "video" else i  # a video keeps one base across its frames, a stream per slot
-        if self.dataset.mode == "image" or key not in self._sources:
+        # A repeated video file starts at frame 1 and needs its own output base so it does not overwrite an earlier pass
+        if self.dataset.mode == "image" or key not in self._sources or (key == p and frame == 1):
             base, k = p.stem, 1
             # same-stem sources (bus.jpg + bus.png, a/clip.mp4 + b/clip.mp4) get -2, -3..., as does a video whose
             # <base>_<frame> labels would overwrite an earlier image's (clip_1.jpg + clip.mp4; images load first)
-            while base in self._bases or (
-                key == p and any(re.fullmatch(rf"{re.escape(base)}_[1-9]\d*", b) for b in self._bases)
+            while base.casefold() in self._bases or (
+                key == p and any(re.fullmatch(rf"{re.escape(base.casefold())}_[1-9]\d*", b) for b in self._bases)
             ):
                 k += 1
                 base = f"{p.stem}-{k}"
-            self._bases.add(base)
+            self._bases.add(base.casefold())
             self._sources[key] = base
         base = self._sources[key]
         self.txt_path = self.save_dir / "labels" / (base + ("" if self.dataset.mode == "image" else f"_{frame}"))
@@ -673,25 +686,26 @@ class BasePredictor:
 
         # Save videos and streams
         if self.dataset.mode in {"stream", "video"}:
-            fps = self.dataset.fps[i] if self.source_type.stream else self.dataset.fps
-            fps = fps / self.args.vid_stride if fps > 0 else 1  # preserve positive rates, including below 1 FPS
             if self.args.save_frames:  # independent of save, which controls the video file
                 frames_path = self.save_dir / f"{save_path.stem}_frames"  # save frames to a separate directory
                 frames_path.mkdir(parents=True, exist_ok=True)
                 cv2.imwrite(str(frames_path / f"{save_path.stem}_{frame}.jpg"), im)
-            if self.args.save and save_path not in self.vid_writer:  # new video
-                suffix, fourcc = (".mp4", "avc1") if MACOS else (".avi", "WMV2") if WINDOWS else (".avi", "MJPG")
-                self.vid_writer[save_path] = cv2.VideoWriter(
-                    filename=str(Path(save_path).with_suffix(suffix)),
-                    fourcc=cv2.VideoWriter_fourcc(*fourcc),
-                    fps=fps,  # float keeps fractional rates, e.g. 29.97 or 30 / vid_stride
-                    frameSize=(im.shape[1], im.shape[0]),  # (width, height)
-                )
-
             if self.args.save:  # save video, encoding on a thread (OpenCV releases the GIL) during the next frame
                 if self._writing:
-                    self._writing.result()  # one frame in flight bounds memory and surfaces a failed write
-                self._writing = self._writer.submit(self.vid_writer[save_path].write, im.copy())  # callbacks may draw
+                    self._writing.result()  # finish the previous frame before releasing or reusing its writer
+                if save_path not in self.vid_writer:  # new video
+                    while self.dataset.mode == "video" and self.vid_writer:  # sequential files, concurrent streams
+                        self.vid_writer.popitem()[1].release()
+                    fps = self.dataset.fps[i] if self.source_type.stream else self.dataset.fps
+                    suffix, fourcc = (".mp4", "avc1") if MACOS else (".avi", "WMV2") if WINDOWS else (".avi", "MJPG")
+                    self.vid_writer[save_path] = cv2.VideoWriter(
+                        filename=str(Path(save_path).with_suffix(suffix)),
+                        fourcc=cv2.VideoWriter_fourcc(*fourcc),
+                        fps=fps / self.args.vid_stride if fps > 0 else 1,  # preserve positive rates, including <1 FPS
+                        frameSize=(im.shape[1], im.shape[0]),  # (width, height)
+                    )
+                write = self.vid_writer[save_path].write  # copy for the thread (callbacks draw); no future when inline
+                self._writing = self._writer.submit(write, im.copy()) if self._writer else write(im) and None
 
         # Save images
         else:
