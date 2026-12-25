@@ -1919,6 +1919,31 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+@pytest.mark.parametrize("pre_mosaic", [False, True])
+def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
+    """Rain must fall on each color image before mosaic, and with `pre_mosaic` the Albumentations steps too."""
+    A = pytest.importorskip("albumentations")
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    color = np.random.default_rng(0).integers(0, 255, (160, 160, 3), dtype=np.uint8)
+    images = {"color": color, "gray": color[..., :1].repeat(3, 2)}
+    for name, im in images.items():
+        cv2.imwrite(str(tmp_path / f"{name}.png"), im)
+        (tmp_path / f"{name}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    cfg = get_cfg(overrides={"imgsz": 160, "rain": 1.0, "hsv_v": 0.9, "pre_mosaic": pre_mosaic, "mosaic": 1.0})
+    shapes = []
+    cfg.augmentations = [A.Lambda(image=lambda x, **_: shapes.append(x.shape) or x, p=1.0)]
+    data = {"names": {0: "boat"}, "nc": 1, "channels": 3}
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=2, data=data, mode="train")
+    assert dataset[0]["img"].shape == (3, 160, 160)
+    assert len(shapes) == (4 if pre_mosaic else 1)  # once per image, or once per mosaic
+    rain = dataset.transforms.transforms[0].transforms[0].transforms[0]  # first of the steps per image
+    for i, name in enumerate(images):
+        assert np.array_equal(rain(dataset.get_image_and_label(i))["img"], images[name]) == (name == "gray")
+        assert np.array_equal(dataset.load_image(i)[0], images[name])  # cached images must not change
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""
