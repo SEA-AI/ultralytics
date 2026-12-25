@@ -14,13 +14,13 @@ Ultralytics Enterprise License for commercial use. Every plan uses credits for m
 [batch annotation](../data/annotation.md#batch-annotation), and custom-resource endpoint uptime. Add credits, track
 usage, and manage your subscription from `Settings > Billing`.
 
-![Ultralytics Platform Settings Billing Tab Credit Balance And Plan Card](https://cdn.ul.run/i/13a13fe33434819e8a484f49030883a7.avif)<!-- screenshot -->
+![Ultralytics Platform Settings Billing Tab Credit Balance And Plan Card](https://cdn.ul.run/i/b329827cf381e65fb5fbbc6bd9c3cd44.avif)<!-- screenshot -->
 
 ## Plans
 
 Choose the plan that fits your needs. Compare plans in `Settings > Plans` or on the [Ultralytics pricing page](https://www.ultralytics.com/pricing):
 
-![Ultralytics Platform Settings Plans Tab Free Pro Enterprise Comparison](https://cdn.ul.run/i/35c3ef00fbda8e1c50216c655530a649.avif)<!-- screenshot -->
+![Ultralytics Platform Settings Plans Tab Free Pro Enterprise Comparison](https://cdn.ul.run/i/48f9dedf6de52877d8fda310a310781d.avif)<!-- screenshot -->
 
 {% include "macros/platform-plan-comparison.md" %}
 
@@ -34,8 +34,9 @@ Get started at no cost:
 - 3 concurrent cloud training jobs
 - 3 cloud deployments
 - 100 GB storage · 10 GB dataset upload limit
-- Model export to all 25 formats
+- Model export to all 26 formats
 - Manual, SAM 3.1, and YOLO Smart annotation
+- [Ultralytics VLM](../data/annotation.md#ultralytics-vlm1) auto-annotation, free for a limited time
 - 24 cloud GPU types including 5090, H100 & H200
 - Community support
 
@@ -88,8 +89,6 @@ Credits are the currency for Platform compute services.
 ### Credit Balance
 
 View your balance in `Settings > Billing`:
-
-![Ultralytics Platform Settings Billing Tab Credit Balance With Topup Button](https://cdn.ul.run/i/8974d3885fc14ad3f9cac4e95e816145.avif)<!-- screenshot -->
 
 | Balance Type  | Description                           |
 | ------------- | ------------------------------------- |
@@ -266,8 +265,9 @@ After upgrading:
 ### Renewals
 
 Ultralytics bills the Pro plan directly from your saved payment method. At the end of each billing period,
-your default payment method is charged for the seats currently in use. If the charge fails, you're emailed, and the
-platform retries on the following days — after three failed attempts the workspace is downgraded to Free.
+your default payment method is charged for the seats currently in use. If the charge fails, you're emailed, the
+**Billing** and **Teams** settings show a **Payment failed** banner, and the platform retries every third day. After three
+failed attempts, the workspace is downgraded to Free.
 
 ### Cancel Pro
 

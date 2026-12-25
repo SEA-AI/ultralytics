@@ -121,7 +121,8 @@ def merge_tiles(
     if not rotated:
         boxes[:, 2:4].add_(offsets)
     corners = xywhr2xyxyxyxy(boxes) if rotated else boxes.reshape(-1, 2, 2)
-    extent = torch.cat((corners.amin(1), corners.amax(1)), 1)
+    # PyTorch<1.9 raises on reductions of empty tensors
+    extent = torch.cat((corners.amin(1), corners.amax(1)), 1) if len(boxes) else boxes.new_zeros(0, 4)
     # A box touching an interior window edge is a cut fragment when another window sees it clear of its own interior
     # edges, because that window saw the whole object.
     border = own.new_tensor([0, 0, shape[1], shape[0]])
@@ -135,13 +136,13 @@ def merge_tiles(
     output = {k: torch.cat([p[k] for p in predictions]) for k in first if k not in {"bboxes", "masks", "keypoints"}}
     classes = output["cls"][:, None] * (0 if agnostic else 2 * max(shape) + 1)
     candidates = torch.cat((boxes[:, :2] + classes, boxes[:, 2:]), 1) if rotated else boxes + classes
-    keep = valid[nms_boxes(candidates[valid], output["conf"][valid].float(), iou, rotated=rotated)][:max_det]
+    keep = valid[nms_boxes(candidates[valid], output["conf"][valid].float(), iou, rotated, max_det)]
     if fragment.any():  # restore fragments no kept box of their class covers by half, i.e. the whole view missed them
         lone = fragment.nonzero().squeeze(1)
         e, k = (extent + classes)[lone, None], (extent + classes)[keep]  # class offsets separate classes as in NMS
         overlap = (torch.min(e[..., 2:], k[:, 2:]) - torch.max(e[..., :2], k[:, :2])).clamp(0).prod(-1)
         keep = torch.cat((keep, lone[~(overlap > (e[..., 2:] - e[..., :2]).prod(-1) / 2).any(1)]))
-        keep = keep[nms_boxes(candidates[keep], output["conf"][keep].float(), iou, rotated=rotated)][:max_det]
+        keep = keep[nms_boxes(candidates[keep], output["conf"][keep].float(), iou, rotated, max_det)]
     output = {"bboxes": boxes[keep], **{k: v[keep] for k, v in output.items()}}
     if "keypoints" in first:
         keypoints = torch.cat([p["keypoints"] for p in predictions])[keep]
@@ -187,28 +188,28 @@ def segment2box(segment: np.ndarray, width: int = 640, height: int = 640) -> np.
         return np.array([xmin, ymin, xmax, ymax], dtype=segment.dtype)
     if xmax < 0 or ymax < 0 or xmin > width or ymin > height:  # fully outside image
         return np.zeros(4, dtype=segment.dtype)
-    axes = np.array((0, 0, 1, 1))
-    bounds = np.array((0, width, 0, height), dtype=segment.dtype)
-    lims = np.array((height, height, width, width), dtype=segment.dtype)  # (height, width)[axis] per boundary
-    start, delta = segment, np.roll(segment, -1, axis=0) - segment
-    with np.errstate(divide="ignore", invalid="ignore"):
-        t = (bounds - start[:, axes]) / delta[:, axes]
-        i, j = ((t >= 0) & (t <= 1)).nonzero()  # only edges i that reach boundary line j can intersect it
-        inter = start[i] + t[i, j, None] * delta[i]
-    other = inter[np.arange(len(j)), 1 - axes[j]]
-    corners = np.array(((0, 0), (width, 0), (0, height), (width, height)), dtype=segment.dtype)
-    contour = segment.astype(np.float32)
-    points = np.concatenate(
-        (
-            segment[(x >= 0) & (y >= 0) & (x <= width) & (y <= height)],
-            inter[(other >= 0) & (other <= lims[j])],
-            corners[[cv2.pointPolygonTest(contour, tuple(map(float, p)), False) >= 0 for p in corners]],
-        )
-    )
+    visible, points = np.ones(len(segment), bool), []
+    for axis, low, high, size, other_size in ((0, xmin, xmax, width, height), (1, ymin, ymax, height, width)):
+        for bound, crossed, beyond in ((0, low < 0, np.less), (size, high > size, np.greater)):
+            if crossed:  # intersect only the edges whose endpoints lie on different sides of this boundary line
+                outside = beyond(segment[:, axis], bound)
+                visible &= ~outside
+                i = np.flatnonzero(outside != np.concatenate((outside[1:], outside[:1])))
+                start = segment[i]
+                delta = segment[(i + 1) % len(segment)] - start
+                inter = start + ((segment.dtype.type(bound) - start[:, axis]) / delta[:, axis])[:, None] * delta
+                other = inter[:, 1 - axis]
+                points.append(inter[(other >= 0) & (other <= other_size)])
+    for px, py in ((0, 0), (width, 0), (0, height), (width, height)):
+        in_bounds = xmin <= px <= xmax and ymin <= py <= ymax  # only then can the corner be inside the segment
+        if in_bounds and cv2.pointPolygonTest(segment.astype(np.float32), (float(px), float(py)), False) >= 0:
+            points.append([(px, py)])
+    points = np.concatenate((segment.compress(visible, 0), *points))
     if not len(points):
         return np.zeros(4, dtype=segment.dtype)
     x, y = points[:, 0], points[:, 1]  # per-column reductions are much faster than points.min(0) on (N, 2)
-    return np.array([x.min(), y.min(), x.max(), y.max()], dtype=segment.dtype)
+    box = max(x.min(), 0), max(y.min(), 0), min(x.max(), width), min(y.max(), height)  # intersections can round outside
+    return np.array(box, dtype=segment.dtype)
 
 
 def scale_boxes(
@@ -345,7 +346,12 @@ def xyxy2xywh(x):
     if isinstance(x, (list, tuple)):
         x = np.asarray(x, dtype=np.float32)  # float so odd integer boxes keep fractional centers
     assert x.shape[-1] == 4, f"input shape last dimension expected 4 but input shape is {x.shape}"
-    y = empty_like(x)  # faster than clone/copy
+    y = empty_like(x)
+    if isinstance(x, torch.Tensor):
+        lo, hi = x.chunk(2, -1)
+        y[..., :2] = (lo + hi) / 2
+        y[..., 2:] = hi - lo
+        return y
     x1, y1, x2, y2 = x[..., 0], x[..., 1], x[..., 2], x[..., 3]
     y[..., 0] = (x1 + x2) / 2  # x center
     y[..., 1] = (y1 + y2) / 2  # y center
@@ -357,8 +363,7 @@ def xyxy2xywh(x):
 def xywh2xyxy(x):
     """Convert bounding box coordinates from (x, y, width, height) format to (x1, y1, x2, y2) format.
 
-    (x, y) is the box center, (x1, y1) is the top-left corner, and (x2, y2) is the bottom-right corner. Note: ops per 2
-    channels faster than per channel.
+    (x, y) is the box center, (x1, y1) is the top-left corner, and (x2, y2) is the bottom-right corner.
 
     Args:
         x (np.ndarray | torch.Tensor | list | tuple): Input bounding box coordinates in (x, y, width, height) format.
@@ -369,11 +374,14 @@ def xywh2xyxy(x):
     if isinstance(x, (list, tuple)):
         x = np.asarray(x, dtype=np.float32)  # float so odd integer boxes keep fractional centers
     assert x.shape[-1] == 4, f"input shape last dimension expected 4 but input shape is {x.shape}"
-    y = empty_like(x)  # faster than clone/copy
-    xy = x[..., :2]  # centers
-    wh = x[..., 2:] / 2  # half width-height
-    y[..., :2] = xy - wh  # top left xy
-    y[..., 2:] = xy + wh  # bottom right xy
+    y = empty_like(x)
+    if isinstance(x, torch.Tensor):
+        xy, wh = x[..., :2], x[..., 2:] / 2
+        y[..., :2], y[..., 2:] = xy - wh, xy + wh
+    else:
+        for i in range(2):
+            center, half = x[..., i], x[..., i + 2] / 2
+            y[..., i], y[..., i + 2] = center - half, center + half
     return y
 
 
@@ -530,15 +538,11 @@ def xywhr2xyxyxyxy(x):
     ctr = x[..., :2]
     w, h, angle = (x[..., i : i + 1] for i in range(2, 5))
     cos_value, sin_value = cos(angle), sin(angle)
-    vec1 = [w / 2 * cos_value, w / 2 * sin_value]
-    vec2 = [-h / 2 * sin_value, h / 2 * cos_value]
-    vec1 = cat(vec1, -1)
-    vec2 = cat(vec2, -1)
-    pt1 = ctr + vec1 + vec2
-    pt2 = ctr + vec1 - vec2
-    pt3 = ctr - vec1 - vec2
-    pt4 = ctr - vec1 + vec2
-    return stack([pt1, pt2, pt3, pt4], -2)
+    w = w / 2
+    vec1 = cat([w * cos_value, w * sin_value], -1)
+    vec2 = cat([-h / 2 * sin_value, h / 2 * cos_value], -1)
+    right, left = ctr + vec1, ctr - vec1
+    return stack([right + vec2, right - vec2, left - vec2, left + vec2], -2)
 
 
 def xywhr2line(x):
@@ -979,12 +983,12 @@ def linear_sum_assignment(cost_matrix, *, fallback=None):
     The NumPy fallback is validated against SciPy with exact optimal-cost parity across ~6.9k randomized cases (every
     shape including empty/tall/wide, ties, negatives, IoU- and RT-DETR-style matrices, `maximize` via negation,
     torch-tensor input) plus ~2k independent brute-force global-optimum checks. SciPy's compiled inner loop is faster,
-    but at the call-site sizes (smaller dimension = object count) the fallback runs in well under a millisecond:
+    but with up to about 100 objects (the smaller dimension) the fallback runs in well under a millisecond:
 
         cost matrix   NumPy   SciPy
         300 x 20      0.02ms  0.01ms
-        300 x 80      0.14ms  0.07ms
-        300 x 300     12ms    1.6ms
+        300 x 80      0.11ms  0.06ms
+        300 x 300     6.2ms   1.6ms
 
     Args:
         cost_matrix (np.ndarray | torch.Tensor): Cost matrix with shape (N, M); `+inf` forbids assignments.
@@ -1030,34 +1034,30 @@ def _linear_sum_assignment_numpy(a):
     transposed = n > m
     if transposed:
         a, n, m = a.T, m, n  # ensure rows <= columns
-    u, v = np.zeros(n + 1), np.zeros(m)  # row and column dual potentials
-    p, way = np.zeros(m, np.intp), np.zeros(m, np.intp)  # column->row matches (0 is free) and path pointers
-    cols, rows = np.empty(n, np.intp), np.empty(n, np.intp)  # columns and rows visited by the current path
+    v, p = np.zeros(m), np.zeros(m, np.intp)  # column dual potentials and column->row matches (0 is free)
     for i in range(1, n + 1):
-        minv, k = a[i - 1] - v, 0  # reduced costs from the new row
-        while True:  # grow a shortest augmenting path from row i
+        minv, cols = a[i - 1] - v, []  # path costs from the new row and columns visited by its path
+        for _ in range(i):  # grow a shortest augmenting path from row i
             j0 = int(minv.argmin())
             delta = minv[j0]
             if delta == np.inf:
                 raise ValueError("cost matrix is infeasible")
-            u[i] += delta
-            if k:
-                u[rows[:k]] += delta
-                v[cols[:k]] -= delta
             if not p[j0]:
                 break
-            if not k:
-                way[:], vm = -1, v.copy()  # path pointers and column potentials, -inf on visited columns
-            minv -= delta
-            cols[k], rows[k], i0 = j0, p[j0], p[j0]
-            k += 1
+            if not cols:
+                vm, dist, costs = v.copy(), [], [minv.copy()]  # vm: column potentials, -inf on visited columns
+            cols.append(j0)
+            dist.append(delta)
             vm[j0], minv[j0] = -np.inf, np.inf
-            cur = a[i0 - 1] - u[i0] - vm
-            way[cur < minv] = j0
+            row = a[p[j0] - 1]
+            cur = row - vm
+            cur -= row[j0] - v[j0] - delta
+            costs.append(cur)
             np.minimum(minv, cur, out=minv)
-        while k and way[j0] >= 0:  # augment along the path
-            p[j0] = p[way[j0]]
-            j0 = way[j0]
+        if cols:
+            v[cols] += np.subtract(dist, delta)
+            while k := next(k for k, c in enumerate(costs) if c[j0] == delta):  # augment along the path
+                p[j0], j0, delta = p[cols[k - 1]], cols[k - 1], dist[k - 1]
         p[j0] = i
     cols = np.nonzero(p)[0]
     rows = p[cols] - 1

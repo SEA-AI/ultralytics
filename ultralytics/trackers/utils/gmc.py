@@ -134,8 +134,8 @@ class GMC:
             >>> print(transformation_matrix.shape)
             (2, 3)
         """
-        height, width, c = raw_frame.shape
-        frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY) if c == 3 else raw_frame
+        frame = self._to_gray(raw_frame)
+        height, width = frame.shape
         H = np.eye(2, 3, dtype=np.float32)
 
         # Downscale image for computational efficiency
@@ -177,8 +177,8 @@ class GMC:
             >>> print(transformation_matrix.shape)
             (2, 3)
         """
-        height, width, c = raw_frame.shape
-        frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY) if c == 3 else raw_frame
+        frame = self._to_gray(raw_frame)
+        height, width = frame.shape
         H = np.eye(2, 3)
 
         # Downscale image for computational efficiency
@@ -298,8 +298,8 @@ class GMC:
             >>> print(transformation_matrix.shape)
             (2, 3)
         """
-        height, width, c = raw_frame.shape
-        frame = cv2.cvtColor(raw_frame, cv2.COLOR_BGR2GRAY) if c == 3 else raw_frame
+        frame = self._to_gray(raw_frame)
+        height, width = frame.shape
         H = np.eye(2, 3)
 
         # Downscale image for computational efficiency
@@ -349,11 +349,9 @@ class GMC:
     def _apply_retained_sparseoptflow(self, raw_frame):
         """Estimate similarity motion while retaining reliable corners across frames."""
         height, width = raw_frame.shape[:2]
-        scale = min(1.0, 224 / width)
+        scale = min(1.0, 208 / width)
         size = (max(1, round(width * scale)), max(1, round(height * scale)))
-        frame = cv2.resize(raw_frame, size)
-        if frame.ndim == 3:
-            frame = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        frame = self._to_gray(cv2.resize(raw_frame, size))
         warp = np.eye(2, 3, dtype=np.float32)
         if self.prevFrame is not None and frame.shape != self.prevFrame.shape:
             self.prevKeyPoints = None
@@ -365,16 +363,23 @@ class GMC:
                 transform, inliers = cv2.estimateAffinePartial2D(
                     previous, points, method=cv2.RANSAC, ransacReprojThreshold=1.5, maxIters=100
                 )
-                if transform is not None and inliers.sum() >= max(5, 0.45 * len(previous)):
+                if transform is not None and inliers.sum() >= max(5, 0.2 * len(previous)):
                     warp[:] = transform
                     points = points[inliers.ravel().astype(bool)]
             self.prevKeyPoints = points
         if self.prevKeyPoints is None or len(self.prevKeyPoints) < 24 or self._flow_frames % 5 == 0:
-            self.prevKeyPoints = cv2.goodFeaturesToTrack(frame, 64, 0.015, 5)
+            self.prevKeyPoints = cv2.goodFeaturesToTrack(frame, 56, 0.015, 5)
         self.prevFrame = frame
         self._flow_frames += 1
         warp[:, 2] /= scale
         return warp
+
+    @staticmethod
+    def _to_gray(frame: np.ndarray) -> np.ndarray:
+        """Convert a frame with any number of channels to 2D grayscale, using the first three of a multispectral one."""
+        if frame.ndim == 3:  # cv2.resize drops the channel axis of a single-channel frame
+            frame = cv2.cvtColor(frame[..., :3], cv2.COLOR_BGR2GRAY) if frame.shape[2] > 2 else frame[..., 0]
+        return frame
 
     def reset_params(self) -> None:
         """Reset the internal parameters including previous frame, keypoints, and descriptors."""
