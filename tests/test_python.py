@@ -2114,7 +2114,7 @@ def test_single_jpeg_compression(tmp_path, monkeypatch, dtype):
     calls = []
     apply = A.ImageCompression.apply
     monkeypatch.setattr(A.ImageCompression, "apply", lambda *args, **kwargs: calls.append(1) or apply(*args, **kwargs))
-    im = np.random.default_rng(0).integers(0, np.iinfo(dtype).max, (64, 64), dtype=dtype)
+    im = np.random.default_rng(0).integers(0, np.iinfo(dtype).max, (120, 160), dtype=dtype)
     cv2.imwrite(str(tmp_path / "0.png"), im)
     (tmp_path / "0.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
     data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
