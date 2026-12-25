@@ -163,7 +163,7 @@ Logging, checkpoints, plotting, and file management are important when training 
 
 - **Logging**: Track the model's progress and diagnose issues using libraries like [TensorBoard](../integrations/tensorboard.md) or by writing to a file.
 - **Checkpoints**: Save the model at regular intervals to resume training or experiment with different configurations.
-- **Plotting**: Visualize performance and training progress using libraries like Matplotlib or TensorBoard.
+- **Plotting**: View the saved SVG charts or follow training progress in TensorBoard.
 - **File management**: Organize files generated during training, such as checkpoints, log files, and plots, for easy access and analysis.
 
 Effective management of these aspects helps track progress and makes debugging and optimization easier.
@@ -214,7 +214,7 @@ Default settings include:
 - **Confidence Threshold (`conf=0.25`)**: Minimum confidence for detections.
 - **IoU Threshold (`iou=0.5`)**: For Non-Maximum Suppression (NMS). Validation uses `iou=0.7`.
 - **Image Size (`imgsz=640`)**: Resizes input images.
-- **Device (`device=None`)**: Selects CPU, CUDA GPU, Apple MPS, Intel XPU (`xpu`), or Huawei Ascend NPU (`npu`). OpenVINO and LiteRT models run `xpu` and `npu` on the Intel GPU and NPU; see [inference devices](https://docs.ultralytics.com/modes/predict/#inference-devices) for every format.
+- **Device (`device=None`)**: Selects CPU, CUDA GPU, Apple MPS, Intel XPU (`xpu`), or Huawei Ascend NPU (`npu`). OpenVINO and LiteRT models run `xpu` and `npu` on the Intel GPU and NPU; see [inference devices](../modes/predict.md#inference-devices) for every format.
 
 For a full overview, see [Predict Settings](#predict-settings) and the [Predict Guide](../modes/predict.md).
 

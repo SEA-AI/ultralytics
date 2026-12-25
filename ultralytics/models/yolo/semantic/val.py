@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -16,7 +15,6 @@ from ultralytics.data.dataset import SemanticDataset
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, RANK, ops
 from ultralytics.utils.metrics import ConfusionMatrix, SemanticMetrics
-from ultralytics.utils.plotting import plot_images
 from ultralytics.utils.torch_utils import interpolate_bilinear
 
 
@@ -65,7 +63,7 @@ class SemanticSegmentationValidator(DetectionValidator):
         self.results_dir = None
         if self.args.save_json:
             self.results_dir = self.save_dir / "results"
-            self.mask_root = os.path.commonpath([Path(f).absolute().parent for f in self.dataset.im_files])
+            self.mask_root = os.path.commonpath([self._driveless(f).parent for f in self.dataset.im_files])
         cm_nc = self.metrics.cm_nc
         if cm_nc == 2 and len(self.names) == 1:  # binary segmentation, expand to include background
             cm_names = {0: "background", 1: next(iter(self.names.values()))}
@@ -106,6 +104,8 @@ class SemanticSegmentationValidator(DetectionValidator):
             return preds.to(torch.int32)
         pred_hw = preds.shape[2:]
         if pred_hw[0] != self._semantic_target_shape[0] or pred_hw[1] != self._semantic_target_shape[1]:
+            # Contiguous: channels_last logits upsample and argmax about 3x slower on CUDA, while CPU keeps its layout
+            preds = preds if preds.device.type == "cpu" else preds.contiguous()
             preds = interpolate_bilinear(preds, self._semantic_target_shape)
         if self.nc > 1:  # CPU argmax over a non-innermost dim runs as a per-output loop; max(dim) streams
             return (preds.max(dim=1).indices if preds.device.type == "cpu" else preds.argmax(dim=1)).to(torch.int32)
@@ -156,7 +156,7 @@ class SemanticSegmentationValidator(DetectionValidator):
             pred = pred[0, 0].byte().cpu().numpy()
             if isinstance(self.dataset, SemanticDataset) and self.dataset.label_mapping:
                 pred = self.dataset.convert_label(pred, inverse=True)
-            save_path = self.results_dir / Path(im_file).absolute().relative_to(self.mask_root).with_suffix(".png")
+            save_path = self.results_dir / self._driveless(im_file).relative_to(self.mask_root).with_suffix(".png")
             save_path.parent.mkdir(parents=True, exist_ok=True)
             Image.fromarray(pred).save(save_path)
 
@@ -188,12 +188,11 @@ class SemanticSegmentationValidator(DetectionValidator):
 
     def plot_predictions(self, batch, preds, ni):
         """Plot predicted semantic masks on input images."""
-        plot_images(
+        self._plot_images(
             images=batch["img"],
             labels={"semantic_mask": preds},
             paths=batch["im_file"],
             fname=self.save_dir / f"val_batch{ni}_pred.jpg",
             names=self.names,
             class_colors=self.data.get("colors"),
-            on_plot=self.on_plot,
         )
