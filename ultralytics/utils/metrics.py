@@ -349,7 +349,7 @@ def probiou(
 def line_iou(
     obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int], thickness: float = 0.03
 ) -> tuple[torch.Tensor, ...]:
-    """Calculate the Line IoU, offset and roll error between the long axes of oriented boxes.
+    """Calculate the Line IoU, vertical error and roll error between the long axes of oriented boxes.
 
     Both lines are extended to the left and right image borders and given a thickness. The Line IoU is the vertical
     overlap divided by the union of the two bands, averaged over the image columns.
@@ -362,7 +362,7 @@ def line_iou(
 
     Returns:
         iou (torch.Tensor): Line IoUs of shape (N, M), from 0 to 1.
-        offset (torch.Tensor): Vertical distances at the center column, of shape (N, M), in % of the image height.
+        vertical (torch.Tensor): Vertical distances at the center column, of shape (N, M), in % of the image height.
         roll (torch.Tensor): Angles of shape (N, M), from 0 to 90 degrees.
 
     References:
@@ -1568,9 +1568,9 @@ class OBBMetrics(DetMetrics):
         nt_per_image (np.ndarray): Number of images containing each class.
         horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
             IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95. It is an average
-            recall: confidence and false horizons don't affect it. Offset95 and Roll95 are the 95th-percentile offset (%
-            of the image height) and roll (degrees) of the horizons found. Missed is the percentage without a box of at
-            least `HORIZON_CONF`, which fail every threshold.
+            recall: confidence and false horizons don't affect it. VertErr95 and Roll95 are the 95th-percentile vertical
+            error (% of the image height) and roll error (degrees) of the horizons found. Missed is the percentage
+            without a box of at least `HORIZON_CONF`, which fail every threshold.
     """
 
     HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
@@ -1586,7 +1586,7 @@ class OBBMetrics(DetMetrics):
             horizon (bool): Whether to report horizon metrics and use IoU50-95 as fitness.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.horizon = dict.fromkeys(("IoU50-95", "Offset95", "Roll95", "Missed"), 0.0) if horizon else None
+        self.horizon = dict.fromkeys(("IoU50-95", "VertErr95", "Roll95", "Missed"), 0.0) if horizon else None
         if horizon:
             self.stats["horizon"] = []
 

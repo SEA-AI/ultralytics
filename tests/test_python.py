@@ -2002,7 +2002,7 @@ def test_horizon_top_conf_index():
 
 
 def test_line_iou():
-    """Line IoU, offset and roll must match hand-computed values and ignore box length, width/height order and direction."""
+    """Line IoU, vertical error and roll must match hand-computed values, whatever the box length, order and direction."""
     from ultralytics.utils.metrics import line_iou
 
     target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
@@ -2016,10 +2016,10 @@ def test_line_iou():
             [320.0, 256.0, 640.0, 20.0, np.pi - np.pi / 4],  # 45 degrees of roll the other way
         ]
     )
-    iou, offset, roll = line_iou(target, preds, (512, 640))
+    iou, vertical, roll = line_iou(target, preds, (512, 640))
     assert torch.allclose(iou[0, :4], torch.tensor([1.0, 1.0, 0.5, 0.0]), atol=1e-4)
     assert iou[0, 4] == iou[0, 5] < 0.05
-    assert torch.allclose(offset, torch.tensor([[0.0, 0.0, 1.0, 10.0, 0.0, 0.0]]), atol=1e-3)
+    assert torch.allclose(vertical, torch.tensor([[0.0, 0.0, 1.0, 10.0, 0.0, 0.0]]), atol=1e-3)
     assert torch.allclose(roll, torch.tensor([[0.0, 0.0, 0.0, 0.0, 45.0, 45.0]]), atol=1e-3)
 
 
@@ -2032,7 +2032,7 @@ def test_horizon_metrics():
     metrics.stats = {k: [np.zeros((0, 10)) if k == "tp" else np.zeros(0)] for k in metrics.stats}
     metrics.stats["horizon"] = [errors]
     metrics.process()
-    assert metrics.horizon == pytest.approx({"IoU50-95": 1.5 / 4, "Offset95": 4.0, "Roll95": 1.0, "Missed": 25.0})
+    assert metrics.horizon == pytest.approx({"IoU50-95": 1.5 / 4, "VertErr95": 4.0, "Roll95": 1.0, "Missed": 25.0})
 
 
 def test_horizon_val():
