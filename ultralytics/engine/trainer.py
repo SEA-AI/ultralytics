@@ -38,7 +38,6 @@ from ultralytics.utils import (
     LOGGER,
     RANK,
     TQDM,
-    WINDOWS,
     YAML,
     callbacks,
     clean_url,
@@ -50,8 +49,9 @@ from ultralytics.utils.checks import check_amp, check_file, check_imgsz, check_m
 from ultralytics.utils.dist import ddp_cleanup, generate_ddp_command
 from ultralytics.utils.files import get_latest_run
 from ultralytics.utils.patches import override_configs
-from ultralytics.utils.plotting import plot_results
+from ultralytics.utils.plotting import _read_results_csv, plot_results
 from ultralytics.utils.torch_utils import (
+    CUDA_NHWC,
     TORCH_1_11,
     TORCH_2_0,
     TORCH_2_4,
@@ -352,11 +352,8 @@ class BaseTrainer:
             init_seeds(self.args.seed + 2 + RANK + ckpt.get("epoch", -1), deterministic=self.args.deterministic)
         self.model = self.model.to(self.device)
         # channels_last (NHWC) is CUDA-only: lossless and Tensor-Core friendly there, but numerically wrong
-        # on MPS and no benefit on CPU. Not auto-enabled on Windows, where it measured 3x slower (#26105), or on
-        # ROCm, where it measured ~90x slower on W7900D (MIOpen naive NHWC kernels) and 1.09x on MI300X (#27257).
-        channels_last = self.args.channels_last is True or (
-            self.args.channels_last is None and TORCH_1_11 and not WINDOWS and not torch.version.hip
-        )
+        # on MPS and no benefit on CPU.
+        channels_last = CUDA_NHWC if self.args.channels_last is None else self.args.channels_last
         if channels_last and self.device.type == "cuda":
             self.model = self.model.to(memory_format=torch.channels_last)
         elif self.args.channels_last:
@@ -576,7 +573,8 @@ class BaseTrainer:
                             )
 
                         # Backward
-                        self.scaler.scale(self.loss).backward()
+                        acc = self.accumulate if self.args.task == "classify" else 1
+                        self.scaler.scale(self.loss / acc if acc > 1 else self.loss).backward()
                 except RuntimeError as e:
                     is_oom = "out of memory" in str(e).lower()  # torch.cuda.OutOfMemoryError requires torch>=1.13
                     if not is_oom and not any(
@@ -773,12 +771,10 @@ class BaseTrainer:
             self.accelerator.empty_cache()
 
     def read_results_csv(self):
-        """Read results.csv into a dictionary using polars."""
-        import polars as pl  # scope for faster 'import ultralytics'
-
+        """Read results.csv into a dictionary of training history by column."""
         try:
-            return pl.read_csv(self.csv.read_bytes(), infer_schema_length=None).to_dict(as_series=False)
-        except Exception:
+            return _read_results_csv(self.csv)
+        except (OSError, ValueError):
             return {}
 
     def _model_train(self):
@@ -1044,7 +1040,7 @@ class BaseTrainer:
 
     def plot_metrics(self):
         """Plot metrics from a CSV file."""
-        plot_results(file=self.csv, on_plot=self.on_plot)  # save results.png
+        plot_results(file=self.csv, on_plot=self.on_plot)
 
     def on_plot(self, name, data=None):
         """Register plots (e.g. to be consumed in callbacks)."""
@@ -1076,8 +1072,7 @@ class BaseTrainer:
         resume = self.args.resume
         if resume:
             try:
-                exists = isinstance(resume, (str, Path)) and Path(resume).exists()
-                last = Path(check_file(resume) if exists else get_latest_run())
+                last = Path(check_file(resume) if isinstance(resume, (str, Path)) else get_latest_run())
                 ckpt_args = load_checkpoint(last)[0].args
             except Exception as e:
                 raise FileNotFoundError(
@@ -1304,7 +1299,7 @@ class MultiTrainer:
     many datasets (such as the RF100 collection) in a single call. The datasets are fine-tuned in series and the same
     base weights seed each run, so every run starts from an identical model. All output is grouped under one sweep
     directory (e.g. runs/detect/multitrain): each dataset gets its own run subdirectory, and the per-dataset and mean
-    metrics are written to multitrain_results.json (for post-processing) alongside a multitrain_results.png bar
+    metrics are written to multitrain_results.json (for post-processing) alongside a multitrain_results.svg bar
     chart. The base model object is left unchanged; each dataset's fine-tuned weights live in its own run directory.
 
     Attributes:

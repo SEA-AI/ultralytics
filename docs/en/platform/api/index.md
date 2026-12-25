@@ -132,7 +132,7 @@ Authorization: Bearer YOUR_API_KEY
 
     ```javascript
     const response = await fetch("https://api.ultralytics.com/v1/account/summary", {
-      headers: { Authorization: "Bearer YOUR_API_KEY" },
+        headers: { Authorization: "Bearer YOUR_API_KEY" },
     });
     const account = await response.json();
     ```
@@ -1225,7 +1225,8 @@ starts a run.
 `GET` on the same path (`client.datasets.batch(owner, dataset)`) returns the in-flight run and its progress, or the last
 finished run until it is dismissed, whose `results` include `partialImages` when a generative model's run kept only the
 complete boxes of truncated output; `DELETE` (`client.datasets.delete_batch(owner, dataset)`) cancels an in-flight run or
-settles billing and dismisses the finished summary.
+settles billing and dismisses the finished summary. It returns `action` (`cancelled`, `dismissed`, or `none` when
+there was nothing to cancel or dismiss) and `jobId` (null without a run).
 
 The same endpoint [blurs faces](../data/datasets.md#blur-faces) with `"operation": "blur"`, `confidence` (default
 `0.25`), and `boxScale` (`0.5`–`1.5`, default `1`); `imageId` limits the run to one image. It creates no version and
@@ -1264,7 +1265,8 @@ Filename or content conflicts return `409` until you choose a basket-wide `confl
 DELETE /v1/images/bulk
 ```
 
-**Python SDK:** `client.images.delete_bulk(image_ids=...)` (`where=...` needs `ultralytics-platform>=0.2.5`)
+**Python SDK:** `client.images.delete_bulk(image_ids=...)` (`where=...` needs `ultralytics-platform>=0.2.5`; `sample=...`
+needs `ultralytics-platform>=0.2.10`)
 
 ```json
 {
@@ -1275,7 +1277,12 @@ DELETE /v1/images/bulk
 Deletes up to 1,000 images from a single dataset and returns `deletedCount` and `deletedImageIds`. To delete by
 filter instead, send the same [`where` selection](#copy-or-move-images) as Copy or Move Images and continue with
 `nextCursor`. Each call commits on its own, so retrying a filtered delete after a timeout can delete the next matching
-batch.
+batch. Without `sample`, a filtered delete takes matches in ascending ID order, never at random.
+
+To delete a random subset in one call, send `where` without `limit` or `cursor` plus `sample`: `size` is the number of
+images to delete (up to 5,000) and `total` is the matching count from [List Dataset Images](#list-dataset-images) with
+the same filters and `hasError=false`. Platform deletes exactly `size` images in the same stable shuffle as
+`sort=random`; if the matching count has changed, it returns `409` and deletes nothing.
 
 ### Get Signed Image URLs
 
@@ -1474,19 +1481,19 @@ POST /v1/models
 
 Creates an untrained model record you can attach weights to or train.
 
-| Field         | Type   | Required | Description                                                            |
-| ------------- | ------ | -------- | ---------------------------------------------------------------------- |
-| `project`     | string | Yes      | Destination project name                                               |
-| `owner`       | string | No       | Workspace handle; defaults to your personal workspace                  |
-| `model`       | string | No       | Model name used in Platform URLs; generated when omitted               |
-| `name`        | string | No       | Display name (only accepted alongside `model`)                         |
-| `description` | string | No       | Description (max 1000 chars)                                           |
-| `task`        | string | No       | `detect`, `segment`, `semantic`, `depth`, `classify`, `pose`, or `obb` |
-| `metadata`    | object | No       | Custom JSON metadata                                                   |
-| `trainArgs`   | object | No       | Training arguments to record                                           |
-| `metrics`     | object | No       | Metrics such as `mAP50`, `mAP50-95`, `precision`, `recall`             |
-| `epochs`      | number | No       | Epoch count for an already-trained model                               |
-| `version`     | string | No       | Version label (max 50 chars)                                           |
+| Field         | Type   | Required | Description                                                                   |
+| ------------- | ------ | -------- | ----------------------------------------------------------------------------- |
+| `project`     | string | Yes      | Destination project name                                                      |
+| `owner`       | string | No       | Workspace handle; defaults to your personal workspace                         |
+| `model`       | string | No       | Model name used in Platform URLs; generated when omitted                      |
+| `name`        | string | No       | Display name (only accepted alongside `model`)                                |
+| `description` | string | No       | Description (max 1000 chars)                                                  |
+| `task`        | string | No       | `detect`, `segment`, `semantic`, `depth`, `classify`, `pose`, `obb`, or `ocr` |
+| `metadata`    | object | No       | Custom JSON metadata                                                          |
+| `trainArgs`   | object | No       | Training arguments to record                                                  |
+| `metrics`     | object | No       | Metrics such as `mAP50`, `mAP50-95`, `precision`, `recall`                    |
+| `epochs`      | number | No       | Epoch count for an already-trained model                                      |
+| `version`     | string | No       | Version label (max 50 chars)                                                  |
 
 **Response (`201`):** `id`, `owner`, `project`, `model`, `name`, `region`. The response includes the model slug and display name selected after resolving naming conflicts.
 
@@ -1508,7 +1515,8 @@ Accepted fields include `name`, `description`, `color`, `metadata`, `status`, `l
 `trainResults`, `epochs`, `bestEpoch`, `bestFitness`, `version`, `trainingError`, and `starred`. Send `starred` alone to star or unstar for yourself: with any other field the update returns `400`. Passing `projectId` on its
 own moves the model into another project of the same owner; the response returns the model's `slug` in the destination,
 `renamed: true` when that slug was already taken there, and `409` while the model is still training. A `name` change
-that changes the slug returns `409` while training is starting.
+that changes the slug returns `409` while training is starting, and a `status` change returns `409` while a cloud
+training job is starting or active.
 
 ```json
 {
@@ -1676,7 +1684,7 @@ Runs one of Platform's [class-prompted annotation models](../data/annotation.md#
 an image you send, with no project or deployment of your own, and finds the classes you name. An API key is
 required, and each successful image is billed to the workspace's credit balance, except with `vlm-2b` and `vlm-4b`,
 which are free for a limited time and need no credits. Provider models such as `gemma`, `gpt-6.2-sol` and
-`gemini-4-argon` also require a provider key in the workspace's
+`gemini-helium` also require a provider key in the workspace's
 [**Settings > API Keys**](../account/api-keys.md#provider-keys-for-agents-and-annotation).
 For `gemma`, save a **Google Gemini** API key. The Platform processing fee applies even when [Google's free tier](https://aistudio.google.com/docs/pricing#gemma-4) covers the tokens.
 
@@ -1759,8 +1767,9 @@ GET /v1/models/{owner}/{project}/{model}/training
 
 Returns `job`, containing status, epoch progress, timing, compute details, train args, epoch metrics, and safe error
 details, or `null` when the model has never been trained. Models in public projects are readable without
-authentication. For a failed run, the project owner and workspace members get the real error message and
-`job.console`, the run's last 50 console lines; anyone else gets the generic message `Training failed. Please try again.`
+authentication. The project owner and workspace members also get `job.console`, the run's last 50 console lines, in
+every state except `starting`, and the real error message of a failed run; anyone else gets the generic message
+`Training failed. Please try again.`
 
 ### Cancel Training
 
@@ -1807,12 +1816,12 @@ POST /v1/training/start
 
 **Python SDK:** `client.training.start(model_id=..., train_args=...)`
 
-| Field                   | Type    | Required | Description                                                                                                                                                                |
-| ----------------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `modelId`               | string  | Yes      | ID of the model to train                                                                                                                                                   |
-| `trainArgs`             | object  | Yes      | YOLO training arguments; `model`, `data`, and `epochs` are required. `data` is a `ul://username/datasets/slug` dataset URI or a built-in dataset YAML such as `coco8.yaml` |
-| `gpuType`               | string  | No       | Cloud GPU to use (default: `rtx-4090`)                                                                                                                                     |
-| `captureDatasetVersion` | boolean | No       | Save an immutable dataset version for this run (default: `false`)                                                                                                          |
+| Field                   | Type    | Required | Description                                                                                                                                                                                              |
+| ----------------------- | ------- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `modelId`               | string  | Yes      | ID of the model to train                                                                                                                                                                                 |
+| `trainArgs`             | object  | Yes      | YOLO training arguments; `model`, `data`, and `epochs` are required. `data` is a `ul://username/datasets/slug` dataset URI or a built-in dataset YAML such as `coco8.yaml`. An unknown key returns `400` |
+| `gpuType`               | string  | No       | Cloud GPU to use (default: `rtx-4090`)                                                                                                                                                                   |
+| `captureDatasetVersion` | boolean | No       | Save an immutable dataset version for this run (default: `false`)                                                                                                                                        |
 
 === "cURL"
 
@@ -1885,10 +1894,12 @@ POST /v1/training/start/estimate
 
 **Python SDK:** `client.training.estimate(model_id=..., train_args=...)` (`ultralytics-platform>=0.1.138`)
 
-Takes the same body as [Start Training](#start-training) and runs the same checks, then returns what starting would
-cost without starting the run or spending credits. It returns `400`, `402`, `403`, `404`, `409`, or `429` where a start would, including `402` when the balance can't cover the
-estimate and `409` when the model is already training. GPU capacity is checked only when a run starts, so an estimate
-can succeed where the start returns `503`.
+Takes the same body as [Start Training](#start-training) and runs the same checks, then returns what starting would cost
+without starting the run or spending credits. It returns `400`, `402`, `403`, `404`, `409`, or `429` where a start
+would, including `402` when the balance can't cover the estimate and `409` when the model is already training. Some
+checks run only when a run starts, so an estimate can succeed where the start returns, for example, `503` because no GPU
+is free, or `429` with `code` `FREE_CREDIT_GPUS_IN_USE` because accounts that have never paid are using all the cloud
+GPUs they share. Neither charges you: try again in a few minutes, or for the `429` add credit to start now.
 
 ```json
 {
@@ -1931,6 +1942,8 @@ GET /v1/models/{owner}/{project}/{model}/exports
 | `status`  | string | Filter by `queued`, `starting`, `running`, `completed`, `failed`, or `cancelled` |
 | `limit`   | int    | Maximum exports to return (default: 20, max: 100)                                |
 
+**Response:** `exports` (newest first, up to `limit`), `statusCounts`, and `region`. `statusCounts` maps each status to the number of the model's exports that match the `status` filter, counted before `limit` applies, for example `{"completed": 12, "failed": 1}`. Statuses with no matching exports are omitted.
+
 ### Create Export
 
 ```http
@@ -1939,11 +1952,11 @@ POST /v1/models/{owner}/{project}/{model}/exports
 
 **Python SDK:** `client.exports.create(owner, project, model, format=...)`
 
-| Field     | Type   | Required    | Description                                                                                                                                                                                      |
-| --------- | ------ | ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `format`  | string | Yes         | Target export format (see table below)                                                                                                                                                           |
-| `gpuType` | string | Conditional | Required when `format` is `engine`; use a supported [GPU or Jetson target](../train/models.md#nvidia-jetson-tensorrt-targets)                                                                    |
-| `args`    | object | No          | Export options: `imgsz`, `quantize`, `dynamic`, `simplify`, `opset`, `conf`, `iou`, `batch`, `workspace`, `nms`, `optimize`, and `name` (device target for RKNN, QNN, Hailo, Ascend, and Xilinx) |
+| Field     | Type   | Required    | Description                                                                                                                                                                                                      |
+| --------- | ------ | ----------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `format`  | string | Yes         | Target export format (see table below)                                                                                                                                                                           |
+| `gpuType` | string | Conditional | Required when `format` is `engine`; use a supported [GPU or Jetson target](../train/models.md#nvidia-jetson-tensorrt-targets)                                                                                    |
+| `args`    | object | No          | Export options: `imgsz`, `quantize`, `dynamic`, `simplify`, `opset`, `conf`, `iou`, `batch`, `workspace`, `nms`, `optimize`, and `name` (device target for RKNN, QNN, Hailo, Ascend, Xilinx, AXERA, and Axelera) |
 
 === "cURL"
 
@@ -1970,6 +1983,9 @@ identifies a YOLO model other than YOLOv8n or YOLO11n returns `400`.
 
 **Response (`201`):** `id`, `format`, `status` (`queued` or `running`), `region`, and `gpuType` for TensorRT exports.
 While an export of the same format is in flight for the model, a new request returns `409` whatever its `args`.
+An account can run two TensorRT exports on cloud GPUs at a time; another one returns `429` with `code` `EXPORT_LIMIT`, so
+retry when a running export finishes. Accounts that have never paid also share a limited pool of cloud GPUs and can get
+this `429` with fewer exports running. Jetson targets don't count toward these limits.
 
 **Supported Formats:**
 
@@ -1987,7 +2003,9 @@ GET /v1/models/{owner}/{project}/{model}/exports/{exportId}
 **Python SDK:** `client.exports.retrieve(owner, project, model, export_id)`
 
 Returns the `export` object with `status`, `format`, `args`, `gpuType` (TensorRT only), timestamps, and — once complete —
-a `file` object containing `size`, `downloadUrl`, and `downloadFilename`.
+a `file` object containing `size`, `downloadUrl`, and `downloadFilename`. A failed export has an `error` object with
+`message` and `timestamp`. The project owner and workspace members get the real cause in `message`; anyone else who
+[lists the exports](#list-exports) of a public model gets `Export failed. Please try again.`
 
 ### Create Mobile Import Link
 
@@ -2054,6 +2072,8 @@ GET /v1/deployments/{owner}
 | `limit`   | int    | Maximum deployments to return (default: 20, max: 100)                |
 
 Anonymous callers must filter by one public model; listing a whole workspace requires authentication.
+
+**Response:** `deployments` (newest first, up to `limit`), `total`, `statusCounts`, and `region`. `total` is the number of deployments that match the `status` and `model` filters, counted before `limit` applies, and `statusCounts` splits that number by status, for example `{"ready": 3, "stopped": 2}`. Statuses with no matching deployments are omitted.
 
 ### Create Deployment
 
@@ -2291,6 +2311,13 @@ PUT /v1/workflows
 Send `version: 0` to create an agent. To update one, send its `id` and the `version` returned by your last list or save;
 a stale `version` returns `409`, so list the agent again and retry. A graph whose connections form a cycle or give a
 block more than one input returns `400`.
+
+An edge from a **Gate** follows **True** by default. Set `"sourceHandle": "false"` on the edge to follow **False**.
+
+A source **Dataset** block filters images before applying `maxInputs`. Set `config.labels` to `"all"`, `"labeled"`,
+or `"unlabeled"`. For a class filter, supply the numeric ID and exact name, such as `{"labels": 0, "className": "person"}`.
+On the destination, set `config.copy` to `"images"` (default), `"all"`, or `"selected"` to
+[choose which annotations to keep](../agents.md#collect-images-for-review).
 
 ```python
 from ultralytics_platform import Platform
@@ -2935,31 +2962,34 @@ GET /v1/explore/search
 
 **Query Parameters:**
 
-| Parameter   | Type    | Description                                                                                                                                                                         |
-| ----------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `q`         | string  | Search term (max 200 chars); for datasets and models, text matches first, then datasets whose images match (or models trained on them)                                              |
-| `type`      | string  | `all` (default; projects and datasets), `projects`, `datasets`, `models`, or `images` (ignores `sort`)                                                                              |
-| `sort`      | string  | `relevance` (default), `newest`, `oldest`, `stars`, `name-asc`, `name-desc`, `count-desc`, `count-asc`; `relevance` ranks dataset and model matches for `q`, otherwise newest first |
-| `offset`    | int     | Results to skip (default: 0, max: 1,000); each list ends after its first 1,000 results                                                                                              |
-| `limit`     | int     | Maximum results per resource type (default: 20, max: 100)                                                                                                                           |
-| `task`      | string  | Comma-separated task filters: `detect`, `segment`, `semantic`, `depth`, `classify`, `pose`, `obb`                                                                                   |
-| `license`   | string  | Comma-separated license identifiers such as `CC-BY-4.0,MIT`; images match their dataset's license                                                                                   |
-| `author`    | string  | Owner username filter                                                                                                                                                               |
-| `starred`   | boolean | Return only content starred by the authenticated caller; requires an API key                                                                                                        |
-| `minImages` | int     | Return only datasets with at least this many images; with `type=images`, only images from such datasets                                                                             |
-| `maxImages` | int     | Return only datasets with at most this many images; with `type=images`, only images from such datasets                                                                              |
+| Parameter    | Type    | Description                                                                                                                                                                         |
+| ------------ | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `q`          | string  | Search term (max 200 chars); for datasets and models, text matches first, then datasets whose images match (or models trained on them)                                              |
+| `type`       | string  | `all` (default; projects and datasets), `projects`, `datasets`, `models`, or `images` (ignores `sort`)                                                                              |
+| `sort`       | string  | `relevance` (default), `newest`, `oldest`, `stars`, `name-asc`, `name-desc`, `count-desc`, `count-asc`; `relevance` ranks dataset and model matches for `q`, otherwise newest first |
+| `offset`     | int     | Results to skip (default: 0, max: 1,000); each list ends after its first 1,000 results                                                                                              |
+| `limit`      | int     | Maximum results per resource type (default: 20, max: 100)                                                                                                                           |
+| `task`       | string  | Comma-separated task filters: `detect`, `segment`, `semantic`, `depth`, `classify`, `pose`, `obb`, `ocr` (projects and models only)                                                 |
+| `license`    | string  | Comma-separated license identifiers such as `CC-BY-4.0,MIT`; images match their dataset's license                                                                                   |
+| `author`     | string  | Owner username filter; the owner and members of their workspace also get its private content                                                                                        |
+| `visibility` | string  | `public` or `private`; private content needs `author` and access to that account, otherwise nothing is returned                                                                     |
+| `starred`    | boolean | Return only content starred by the authenticated caller; requires an API key                                                                                                        |
+| `minImages`  | int     | Return only datasets with at least this many images; with `type=images`, only images from such datasets                                                                             |
+| `maxImages`  | int     | Return only datasets with at most this many images; with `type=images`, only images from such datasets                                                                              |
 
 **Response:** `projects`, `datasets`, and `hasMore`. A dataset found by what its images show, rather than by its text
 fields, has `matchedByImages: true`, and the matching images lead its `sampleImages`. `type=images` returns its matches
 in `images` instead, best match first, each with its source `dataset` and a 0–1 similarity `score`. With `q`, it
-searches public datasets only. Without `q`, it lists one image from each of the newest public datasets, unranked with
-`score` `1`, honoring the filters.
+searches public datasets, and the private ones that `author` gives you access to. Without `q`, it lists one image from
+each of the newest datasets in the same scope, unranked with `score` `1`, honoring the filters.
 
 `type=models` returns public models in `models`, one per training dataset (or per project without one) except official
 `@ultralytics` models, which each keep their own entry; clones and models that haven't finished training are left out.
 With `q`, matching official models come first, then models whose name or project matches, then models trained on the
 public datasets whose images best match. Without `q`, it lists models trained on public datasets, newest first. It
-honors `task` and `author`, and sorts by `relevance`, `newest`, or `oldest`; other sorts list the newest first.
+honors `task` and `author`, and sorts by `relevance`, `newest`, or `oldest`; other sorts list the newest first. With
+`author`, it lists each of that account's trained models instead of one per dataset, including models without a public
+training dataset. The owner and members of the workspace also get its private models.
 
 ```bash
 curl "https://api.ultralytics.com/v1/explore/search?type=datasets&task=detect&sort=stars&limit=20"
@@ -2974,15 +3004,15 @@ POST /v1/explore/search
 **Python SDK:** `client.explore.search_by_image()` (`ultralytics-platform>=0.1.107`)
 
 Send a photo as base64 `image` (at most 3 MiB, never stored) in a JSON body with `type` `images` (default), `datasets`,
-or `models` and any of `sort`, `offset`, `limit`, `task`, `license`, `author`, `starred`, `minImages`, and `maxImages`
-from [Search Public Content](#search-public-content). The response has the same shape, and a request that sends `image`
-also returns a `vector`: send it in place of `image` for more pages, other filters, or another `type`, so the photo is
-read only once. `type=images` returns scored images as a text search does; `type=datasets` returns public datasets with
-matching images, best matches first under the default `sort=relevance` (other sorts order them as usual), and those
-images lead each dataset's `sampleImages`; `type=models` returns public models trained on those datasets, best first.
-Each request that sends `image` also counts against a separate limit of 20 per minute per user (per IP address without
-an API key). `400` means invalid parameters or a photo that cannot be read, and `503` that search is busy, so retry
-shortly.
+or `models` and any of `sort`, `offset`, `limit`, `task`, `license`, `author`, `visibility`, `starred`, `minImages`, and
+`maxImages` from [Search Public Content](#search-public-content). The response has the same shape, and a request that
+sends `image` also returns a `vector`: send it in place of `image` for more pages, other filters, or another `type`, so
+the photo is read only once. `type=images` returns scored images as a text search does; `type=datasets` returns public
+datasets with matching images, best matches first under the default `sort=relevance` (other sorts order them as usual),
+and those images lead each dataset's `sampleImages`; `type=models` returns public models trained on those datasets, best
+first. With `author`, the owner and members of the workspace also get matches from its private content. Each request
+that sends `image` also counts against a separate limit of 20 per minute per user (per IP address without an API key).
+`400` means invalid parameters or a photo that cannot be read, and `503` that search is busy, so retry shortly.
 
 ---
 

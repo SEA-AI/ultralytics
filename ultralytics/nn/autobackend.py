@@ -15,11 +15,12 @@ from ultralytics.utils import LINUX, LOGGER, WINDOWS
 from ultralytics.utils.checks import check_suffix
 from ultralytics.utils.downloads import is_url
 from ultralytics.utils.plotting import Colors
-from ultralytics.utils.torch_utils import TORCH_1_10, TORCH_1_13, select_device, smart_inference_mode
+from ultralytics.utils.torch_utils import CUDA_NHWC, TORCH_1_10, TORCH_1_13, select_device, smart_inference_mode
 
 from .backends import (
     AscendBackend,
     AxeleraBackend,
+    AxeraBackend,
     CoreAIBackend,
     CoreMLBackend,
     DeepXBackend,
@@ -111,13 +112,14 @@ class AutoBackend(nn.Module):
             | ONNX Runtime          | *.onnx                 |
             | ONNX OpenCV DNN       | *.onnx (dnn=True)      |
             | OpenVINO              | *_openvino_model/      |
+            | TensorRT              | *.engine               |
             | CoreML                | *.mlpackage            |
             | Core AI               | *.aimodel              |
-            | TensorRT              | *.engine               |
             | TensorFlow SavedModel | *_saved_model/         |
             | TensorFlow GraphDef   | *.pb                   |
             | TensorFlow Edge TPU   | *_edgetpu.tflite       |
             | LiteRT                | *.tflite               |
+            | NXP                   | *_nxp.tflite           |
             | PaddlePaddle          | *_paddle_model/        |
             | MNN                   | *.mnn                  |
             | NCNN                  | *_ncnn_model/          |
@@ -131,8 +133,8 @@ class AutoBackend(nn.Module):
             | Hailo                 | *_hailo_model/         |
             | Huawei Ascend         | *_ascend_model/        |
             | AMD Xilinx            | *_xilinx_model/        |
-            | NXP                   | *_nxp.tflite           |
             | ST Edge AI            | *_stedgeai.onnx        |
+            | AXERA                 | *_axera_model/         |
 
     Attributes:
         backend (BaseBackend): The loaded inference backend instance.
@@ -187,6 +189,7 @@ class AutoBackend(nn.Module):
         "ascend": AscendBackend,
         "xilinx": ONNXBackend,
         "stedgeai": STEdgeAIBackend,
+        "axera": AxeraBackend,
     }
     # Runtimes that map PyTorch device names onto their own hardware, 'xpu' and 'npu' onto the Intel GPU and NPU
     INTEL_FORMATS = frozenset({"openvino", "litert"})
@@ -215,7 +218,8 @@ class AutoBackend(nn.Module):
             fp16 (bool): Enable half-precision inference. Supported only on specific backends.
             fuse (bool): Fuse Conv2D + BatchNorm layers for optimization.
             verbose (bool): Enable verbose logging.
-            channels_last (bool, optional): Use channels-last memory format, or auto-enable it on supported x86 CPUs.
+            channels_last (bool, optional): Use channels-last memory format, or auto-enable it on supported x86 CPUs and
+                for FP16 on NVIDIA CUDA outside Windows.
             end2end (bool, optional): Select the native detection head before fusion; None preserves its current mode.
         """
         super().__init__()
@@ -268,8 +272,8 @@ class AutoBackend(nn.Module):
                 and torch.backends.mkldnn.is_available()
                 and torch.backends.mkldnn.enabled
             )
-            if channels_last is None:
-                channels_last = device_type == "cpu" and supported and (LINUX or WINDOWS)
+            if channels_last is None:  # FP32 gains nothing on CUDA
+                channels_last = fp16 and CUDA_NHWC if device_type == "cuda" else supported and (LINUX or WINDOWS)
             if channels_last and not supported:
                 LOGGER.warning(f"'channels_last=True' is not supported on '{device_type}', ignoring.")
             self.backend.model.to(
@@ -278,7 +282,7 @@ class AutoBackend(nn.Module):
         elif channels_last:
             LOGGER.warning(f"'channels_last=True' applies only to native PyTorch models, ignoring format='{format}'.")
 
-        self.nhwc = format in {"coreml", "saved_model", "pb", "edgetpu", "rknn"}
+        self.nhwc = format in {"coreml", "saved_model", "pb", "edgetpu", "rknn", "axera"}
         self.format = format
 
         # Ensure backend has names (fallback to default if not set by metadata)
