@@ -11,7 +11,7 @@ reg_max: 1 # DFL bins
 scales: # model compound scaling constants, i.e. 'model=yolo26p-horizon-obb.yaml' will call yolo26-horizon-obb.yaml with scale 'p'
   # [depth, width, max_channels]
   p: [0.50, 0.125, 512] # 0.22M parameters, 0.67 GFLOPs at 512x640, fused
-  n: [0.50, 0.25, 512] # 0.88M parameters, 2.58 GFLOPs at 512x640, fused
+  n: [0.50, 0.25, 1024] # 1.61M parameters, 3.10 GFLOPs at 512x640, fused; the backbone and neck load yolo26n weights
 
 # Backbone
 backbone:

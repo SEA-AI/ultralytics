@@ -2044,6 +2044,18 @@ def test_horizon_val():
     assert results[True].results_dict["metrics/IoU50-95(B)"] == results[True].fitness
 
 
+def test_weather_color_only():
+    """Weather must change color images and leave gray (thermal) images untouched."""
+    pytest.importorskip("albumentations")
+    from ultralytics.data.augment import Albumentations
+
+    weather = Albumentations(transforms=[], weather=1.0)
+    color = np.random.default_rng(0).integers(0, 255, (120, 160, 3), dtype=np.uint8)
+    gray = np.repeat(color[..., :1], 3, axis=2)
+    assert not np.array_equal(weather({"img": color.copy()})["img"], color)
+    assert np.array_equal(weather({"img": gray.copy()})["img"], gray)
+
+
 def test_val_native_model():
     """Native validation must run end to end, with horizon metrics."""
     results = YOLO("yolo26p-horizon-obb.yaml").val(

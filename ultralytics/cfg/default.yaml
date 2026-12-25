@@ -137,6 +137,7 @@ auto_augment: randaugment # (str) classification auto augmentation policy: randa
 erasing: 0.4 # (float) random erasing probability for classification (0.0–1.0)
 fill_value: 114 # (int) fill value for letterbox & mosaic (default 114)
 compression: 0.0 # (float) JPEG compression probability, quality 50-100 (ignored with custom augmentations)
+weather: 0.0 # (float) probability of rain or light fog on color images; gray (thermal) images are left as they are
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
 val_native: False # (bool) validate at native image size, padded to the stride, instead of resizing to imgsz
 horizon: False # (bool) treat OBB as horizon lines: plot lines, report line errors as val metrics, and use IoU50-95 as fitness

@@ -2142,6 +2142,7 @@ class Albumentations(BaseTransform):
         transforms: list | None = None,
         flip_idx: list[int] | None = None,
         compression: float = 0.0,
+        weather: float = 0.0,
     ) -> None:
         """Initialize the Albumentations transform object for YOLO bbox formatted parameters.
 
@@ -2155,10 +2156,11 @@ class Albumentations(BaseTransform):
                 in checkpoints. If None, uses default transforms.
             flip_idx (list[int] | None): Keypoint index mapping for reflection transforms.
             compression (float): Probability of the default JPEG compression transform (quality 50-100).
+            weather (float): Probability of rain or light fog, on color images only.
         """
         self.p = p
         self.flip_idx = flip_idx
-        self.transform = None
+        self.transform = self.weather = None
         prefix = colorstr("albumentations: ")
 
         try:
@@ -2210,7 +2212,12 @@ class Albumentations(BaseTransform):
                 if self.contains_spatial
                 else A.Compose(T)
             )
+            if weather:
+                rain, fog = A.RandomRain(p=1.0, blur_value=3), A.RandomFog(p=1.0, fog_coef_range=(0.1, 0.3))
+                self.weather = A.Compose([A.OneOf([rain, fog], p=weather)])
             LOGGER.info(prefix + ", ".join(f"{x}".replace("always_apply=False, ", "") for x in T if x.p))
+            if weather:
+                LOGGER.info(f"{prefix}RandomRain or RandomFog on color images, p={weather}")
         except ImportError:  # package not installed, skip
             pass
         except Exception as e:
@@ -2255,10 +2262,14 @@ class Albumentations(BaseTransform):
         if hasattr(self.transform, "set_random_seed") and self.transform.seed != torch.initial_seed():
             # albumentations>=1.4.21 has its own RNG; seed it from this process so each DataLoader worker differs
             self.transform.set_random_seed(torch.initial_seed())
+            if self.weather:
+                self.weather.set_random_seed(torch.initial_seed() + 1)
 
         im = labels["img"]
         if im.shape[2] not in {1, 3}:  # Albumentations supports grayscale and color images only
             return labels
+        if self.weather and (im != im[..., :1]).any():  # thermal images are gray and stay as they are
+            im = labels["img"] = self.weather(image=im)["image"]
 
         if self.contains_spatial:
             cls = labels["cls"]
@@ -2929,7 +2940,11 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
             MixUp(dataset, pre_transform=pre_transform, p=hyp.mixup),
             CutMix(dataset, pre_transform=pre_transform, p=hyp.cutmix),
             Albumentations(
-                p=1.0, transforms=getattr(hyp, "augmentations", None), flip_idx=flip_idx, compression=hyp.compression
+                p=1.0,
+                transforms=getattr(hyp, "augmentations", None),
+                flip_idx=flip_idx,
+                compression=hyp.compression,
+                weather=hyp.weather,
             ),
             RandomHSV(hgain=hyp.hsv_h, sgain=hyp.hsv_s, vgain=hyp.hsv_v),
             RandomFlip(direction="vertical", p=hyp.flipud, flip_idx=flip_idx),
