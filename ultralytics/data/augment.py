@@ -2101,47 +2101,67 @@ class CopyPaste(BaseMixTransform):
         return labels
 
 
-class Weather(BaseTransform):
-    """Rain or haze on color images. Gray images, such as thermal, stay as they are, and labels never change.
-
-    With `horizon`, haze gets denser towards the labeled horizon line, and can hide it. Otherwise it is even.
+class Rain(BaseTransform):
+    """Rain on color images. Gray images, such as thermal, stay as they are, and labels never change.
 
     Attributes:
-        p (float): Probability of rain or haze.
-        horizon (bool): Whether the oriented boxes are horizon lines.
-        rain (albumentations.Compose | None): Rain, None if `p` is 0 or Albumentations is not installed.
+        p (float): Probability of rain.
+        transform (albumentations.Compose | None): Rain, None if `p` is 0 or Albumentations is not installed.
     """
 
-    def __init__(self, p: float = 0.0, horizon: bool = False) -> None:
-        """Initialize the weather transform.
+    def __init__(self, p: float = 0.0) -> None:
+        """Initialize the rain transform.
 
         Args:
-            p (float): Probability of rain or haze.
-            horizon (bool): Whether the oriented boxes are horizon lines.
+            p (float): Probability of rain.
         """
-        self.p, self.horizon, self.rain = p, horizon, None
+        self.p, self.transform = p, None
         if not p:
             return
-        prefix = colorstr("weather: ")
+        prefix = colorstr("rain: ")
         try:
             import albumentations as A
 
-            self.rain = A.Compose([A.RandomRain(p=1.0, blur_value=3)])
-            LOGGER.info(f"{prefix}rain or haze on color images, p={p}")
+            self.transform = A.Compose([A.RandomRain(p=1.0, blur_value=3)])
+            LOGGER.info(f"{prefix}on color images, p={p}")
         except ImportError:
             LOGGER.warning(f"{prefix}ignored, it needs the albumentations package")
 
     def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
-        """Add rain or haze to a color image with probability `p`."""
+        """Add rain to a color image with probability `p`."""
         im = labels["img"]
-        if self.rain is None or random.random() >= self.p or im.shape[2] != 3 or (im == im[..., :1]).all():
+        if self.transform is None or random.random() >= self.p or im.shape[2] != 3 or (im == im[..., :1]).all():
             return labels
-        if random.random() < 0.5:
+        if hasattr(self.transform, "set_random_seed") and self.transform.seed != torch.initial_seed():
+            self.transform.set_random_seed(torch.initial_seed())  # each DataLoader worker differs, see Albumentations
+        labels["img"] = self.transform(image=im)["image"]
+        return labels
+
+
+class Haze(BaseTransform):
+    """Haze on color images. Gray images, such as thermal, stay as they are, and labels never change.
+
+    With `horizon`, haze gets denser towards the labeled horizon line, and can hide it. Otherwise it is even.
+
+    Attributes:
+        p (float): Probability of haze.
+        horizon (bool): Whether the oriented boxes are horizon lines.
+    """
+
+    def __init__(self, p: float = 0.0, horizon: bool = False) -> None:
+        """Initialize the haze transform.
+
+        Args:
+            p (float): Probability of haze.
+            horizon (bool): Whether the oriented boxes are horizon lines.
+        """
+        self.p, self.horizon = p, horizon
+
+    def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
+        """Add haze to a color image with probability `p`."""
+        im = labels["img"]
+        if self.p and random.random() < self.p and im.shape[2] == 3 and not (im == im[..., :1]).all():
             labels["img"] = self.haze(im, random.uniform(0.2, 0.99), labels["instances"])
-            return labels
-        if hasattr(self.rain, "set_random_seed") and self.rain.seed != torch.initial_seed():
-            self.rain.set_random_seed(torch.initial_seed())  # each DataLoader worker differs, see Albumentations
-        labels["img"] = self.rain(image=im)["image"]
         return labels
 
     def haze(self, im: np.ndarray, density: float, instances: Instances) -> np.ndarray:
@@ -2157,9 +2177,9 @@ class Weather(BaseTransform):
         """
         h, w = im.shape[:2]
         air = np.percentile(im[::8, ::8].reshape(-1, 3), 90, axis=0).astype(np.float32)
-        if self.horizon and len(instances.segments):
-            points = instances.segments[0] * ((w, h) if instances.normalized else 1)
-            dx, dy, x, y = cv2.fitLine(points.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+        points = instances.segments[:1] * ((w, h) if instances.normalized else 1)
+        if self.horizon and len(points) and np.ptp(points[0, :, 0]) > 0.1 * w:  # a cropped stub has no clear direction
+            dx, dy, x, y = cv2.fitLine(points[0].astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
             ys, xs = np.arange(h, dtype=np.float32)[:, None], np.arange(w, dtype=np.float32)
             below = ((ys - y) * dx - (xs - x) * dy) * np.sign(dx) / h  # distance to the line, positive for the sea
             distance = np.where(below > 0, below, -0.1 * below)  # the sky is behind all the haze, so it clears slowly
@@ -2957,7 +2977,8 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
         RandomHSV(hgain=hyp.hsv_h, sgain=hyp.hsv_s, vgain=hyp.hsv_v),
     ]
     # Steps for each source image, before mosaic and geometry. Add new per-image augmentations here.
-    image = Compose([Weather(p=hyp.weather, horizon=hyp.horizon), *(color if hyp.pre_mosaic else [])])
+    haze = Haze(p=hyp.haze, horizon=hyp.horizon)
+    image = Compose([Rain(p=hyp.rain), haze, *(color if hyp.pre_mosaic else [])])
     mosaic = Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value)
     mosaic.pre_transform = image  # the other images of the mosaic
     affine = RandomPerspective(
