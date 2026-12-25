@@ -102,7 +102,6 @@ class Predictor(BasePredictor):
         if overrides is None:
             overrides = {}
         overrides.update({"task": "segment", "batch": 1})
-        overrides.setdefault("mode", "predict")  # keep track mode so tracker callbacks run
         super().__init__(cfg, overrides, _callbacks)
         self.args.retina_masks = True
         self.im = None
@@ -1205,7 +1204,7 @@ class SAM2VideoPredictor(SAM2Predictor):
         Args:
             predictor (SAM2VideoPredictor): The predictor object for which to initialize the state.
         """
-        if predictor.dataset.mode != "video" and not predictor.source_type.from_img:
+        if (predictor.dataset.mode != "video" or predictor.dataset.nf > 1) and not predictor.source_type.from_img:
             if predictor.source_type.stream:
                 predictor.dataset.close()  # stream_inference cleanup has not started yet
             raise ValueError("Pass a video file or a list of frames, e.g. source=sorted(glob.glob('dir/*.jpg'))")
@@ -2659,7 +2658,7 @@ class SAM3VideoSemanticPredictor(SAM3SemanticPredictor):
         Args:
             predictor (SAM3VideoSemanticPredictor): The predictor object for which to initialize the state.
         """
-        if predictor.dataset.mode != "video" and not predictor.source_type.from_img:
+        if (predictor.dataset.mode != "video" or predictor.dataset.nf > 1) and not predictor.source_type.from_img:
             if predictor.source_type.stream:
                 predictor.dataset.close()  # stream_inference cleanup has not started yet
             raise ValueError("Pass a video file or a list of frames, e.g. source=sorted(glob.glob('dir/*.jpg'))")

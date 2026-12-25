@@ -27,13 +27,13 @@ This guide shows how to set up a Docker environment for your Ultralytics project
 
 <p align="center">
   <br>
-  <iframe loading="lazy" width="720" height="405" src="https://www.youtube.com/embed/IYWQZvtOy_Q"
+  <iframe loading="lazy" width="720" height="405" src="https://www.youtube.com/embed/91sqzDRJYzA"
     title="YouTube video player" frameborder="0"
     allow="accelerometer; autoplay; clipboard-write; encrypted-media; gyroscope; picture-in-picture; web-share"
     allowfullscreen>
   </iframe>
   <br>
-  <strong>Watch:</strong> How to Get started with Docker | Usage of Ultralytics Python Package inside Docker live demo 🎉
+  <strong>Watch:</strong> How to Run Ultralytics YOLO26 with Docker | Training, Inference & Visualization 🚀
 </p>
 
 ## Prerequisites
@@ -83,6 +83,16 @@ Install the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-
     sudo dnf install -y nvidia-container-toolkit
     ```
 
+=== "SLES/openSUSE"
+
+    ```bash
+    sudo zypper addrepo https://nvidia.github.io/libnvidia-container/stable/rpm/nvidia-container-toolkit.repo
+    ```
+
+    ```bash
+    sudo zypper --gpg-auto-import-keys install -y nvidia-container-toolkit
+    ```
+
 ### Verify CDI Devices with Docker
 
 Run `nvidia-ctk cdi list` to ensure the GPU CDI devices are available (the toolkit's `nvidia-cdi-refresh` service generates and maintains the spec automatically on toolkit >= 1.18):
@@ -118,7 +128,7 @@ The AMD64 GPU images (`latest`, `latest-export`, and `latest-runner`) use PyTorc
 
 The Conda Dockerfile is available for [local builds](conda-quickstart.md#ultralytics-conda-docker-image); automated publishing of `latest-conda` is disabled, so that registry tag does not contain these updates.
 
-The Python, CPU, Jupyter, and CPU runner images use Python 3.14. The Python export image uses the `latest-python-3.13` base, built from the same `Dockerfile-python` with `--build-arg PYTHON_VERSION=3.13`, because TensorFlow, CoreML, and PaddlePaddle do not support Python 3.14 yet.
+The Python, CPU, Jupyter, and CPU runner images use Python 3.14. The Python export image uses the `latest-python-3.13` base, built from the same `Dockerfile-python` with `--build-arg PYTHON_VERSION=3.13`, because CoreML and PaddlePaddle do not support Python 3.14 yet.
 
 Tags beginning with `latest` track the most recently published main-branch build. Versioned tags replace the `latest` prefix with an Ultralytics release, such as `VERSION`, `VERSION-cpu`, or `VERSION-jetson-jetpack6`. Use a versioned tag for a reproducible environment.
 

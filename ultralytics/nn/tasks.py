@@ -106,8 +106,10 @@ from ultralytics.utils.loss import (
 from ultralytics.utils.ops import make_divisible
 from ultralytics.utils.patches import torch_load
 from ultralytics.utils.torch_utils import (
+    _profile_flops,
     fuse_conv_and_bn,
     fuse_deconv_and_bn,
+    get_num_params,
     initialize_weights,
     intersect_dicts,
     is_qat,
@@ -226,13 +228,8 @@ class BaseModel(torch.nn.Module):
             x (torch.Tensor): The input data to the layer.
             dt (list): A list to store the computation time of the layer.
         """
-        try:
-            import thop
-        except ImportError:
-            thop = None  # conda support without 'ultralytics-thop' installed
-
         c = m == self.model[-1] and isinstance(x, list)  # is final layer list, copy input as inplace fix
-        flops = thop.profile(m, inputs=[x.copy() if c else x], verbose=False)[0] / 1e9 * 2 if thop else 0
+        _, flops = _profile_flops(m, x.copy() if c else x)
         device = next(self.parameters()).device
         t = time_sync(device)
         for _ in range(10):
@@ -378,6 +375,7 @@ class BaseModel(torch.nn.Module):
             if getattr(self, "names", None) == {i: str(i) for i in range(len(names))}:  # YAML placeholder names
                 self.names = dict(names)
         self.pt_path = getattr(model, "pt_path", None)  # provenance follows the weights selected above
+        self.ckpt_max_det = _checkpoint_max_det(weights, model)
         if verbose:
             LOGGER.info(f"Transferred {len_updated_csd}/{len(self.model.state_dict())} items from pretrained weights")
             if getattr(model, "is_fused", lambda: False)() and not self.is_fused():
@@ -922,7 +920,7 @@ class ClassificationModel(BaseModel):
         self.model, self.save = parse_model(deepcopy(self.yaml), ch=ch, verbose=verbose)  # model, savelist
         self.stride = torch.Tensor([1])  # no stride constraints
         self.names = {i: f"{i}" for i in range(self.yaml["nc"])}  # default names dict
-        self.info()
+        self.info(verbose=verbose)
 
     @staticmethod
     def reshape_outputs(model, nc):
@@ -1713,7 +1711,7 @@ class _SafeLoad:
     """
 
     # Restricted loading needs torch 2.6+: the checkpoint global scan and `(obj, "module.Name")` allow-list aliases.
-    # On older torch restricted loading degrades to a standard load.
+    # On older torch a restricted load raises: it must never fall back to a standard load.
     SUPPORTED = hasattr(torch.serialization, "get_unsafe_globals_in_checkpoint")
     _registry = None  # {"module.Name": allow-list entry}, built once per process
     _lock = (
@@ -1894,7 +1892,7 @@ def torch_safe_load(weight, safe_only=None):
     if safe_only is None:
         safe_only = SAFE_LOAD
     if safe_only and not _SafeLoad.SUPPORTED:
-        safe_only = False
+        raise RuntimeError(f"Safe checkpoint loading requires torch>=2.6, but torch=={torch.__version__} is installed.")
     check_suffix(file=weight, suffix=".pt")
     file = attempt_download_asset(weight)  # search online if missing locally
 
@@ -2011,6 +2009,12 @@ def torch_safe_load(weight, safe_only=None):
     return ckpt, file
 
 
+def _checkpoint_max_det(weights, model):
+    """Prefer the latest training limit and preserve it across module transfers without training arguments."""
+    args = weights.get("train_args", {}) if isinstance(weights, dict) else {}
+    return args.get("max_det", getattr(model, "ckpt_max_det", None))
+
+
 def load_checkpoint(weight, device=None, inplace=True, fuse=False):
     """Load single model weights.
 
@@ -2027,6 +2031,12 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
     if str(weight).lower().startswith(REMOTE_FILE_PREFIXES):
         weight = check_file(weight, download_dir=SETTINGS["weights_dir"])
     ckpt, weight = torch_safe_load(weight)  # load ckpt
+    if isinstance(ckpt, dict) and ckpt.get("format") == "yolo26-ocr-v1":
+        from ultralytics.models.yolo.ocr import OCRModel
+
+        return OCRModel(ckpt, str(weight), device=device), {
+            k: v for k, v in ckpt.items() if k not in {"detector", "detail_stem", "p2_lin", "head"}
+        }
     args = {**DEFAULT_CFG_DICT, **(ckpt.get("train_args", {}))}  # combine model and default args, preferring model args
     candidate = ckpt.get("ema") or ckpt.get("model")
     if not isinstance(candidate, torch.nn.Module):
@@ -2045,6 +2055,7 @@ def load_checkpoint(weight, device=None, inplace=True, fuse=False):
 
     # Model compatibility updates
     model.args = args  # attach args to model
+    model.ckpt_max_det = _checkpoint_max_det(ckpt, model)  # prediction mutates the head limit
     model.pt_path = str(weight)  # attach *.pt file path to model as string (avoids WindowsPath pickle issues)
     model.task = getattr(model, "task", guess_model_task(model))
     if not hasattr(model, "stride"):
@@ -2262,7 +2273,7 @@ def parse_model(d, ch, verbose=True):
             for block in m_ if n > 1 else [m_]:
                 block.cv1.act = Conv.default_act
         t = str(m)[8:-2].replace("__main__.", "")  # module type
-        m_.np = sum(x.numel() for x in m_.parameters())  # number params
+        m_.np = get_num_params(m_)
         m_.i, m_.f, m_.type = i, f, t  # attach index, 'from' index, type
         if verbose:
             LOGGER.info(f"{i:>3}{f!s:>20}{n_:>3}{m_.np:10.0f}  {t:<45}{args!s:<30}")  # print
@@ -2389,6 +2400,8 @@ def guess_model_task(model):
             return "obb"
         elif "-depth" in model.stem or "depth" in model.parts:
             return "depth"
+        elif "-ocr" in model.stem:
+            return "ocr"
         elif "detect" in model.parts:
             return "detect"
 
