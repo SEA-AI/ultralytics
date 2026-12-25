@@ -1969,7 +1969,8 @@ def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_yolo_dataset
 
-    images = {"color": np.full((160, 160, 3), (200, 100, 50), np.uint8), "gray": np.full((160, 160, 3), 90, np.uint8)}
+    color = np.random.default_rng(0).integers(0, 255, (160, 160, 3), dtype=np.uint8)
+    images = {"color": color, "gray": color[..., :1].repeat(3, 2)}
     for name, im in images.items():
         cv2.imwrite(str(tmp_path / f"{name}.png"), im)
         (tmp_path / f"{name}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
