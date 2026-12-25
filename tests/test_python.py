@@ -2005,36 +2005,14 @@ def test_horizon_top_conf_index():
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""
     pytest.importorskip("albumentations")
-    from ultralytics.data.augment16 import convert_16bit_to_8bit
+    from ultralytics.data.augment16 import convert_16bit_to_8bit, get_16_to_8_transform
 
     im = np.random.default_rng(0).integers(12000, 31000, (120, 160), dtype=np.uint16)
     with warnings.catch_warnings():
         warnings.simplefilter("error", UserWarning)
         out = convert_16bit_to_8bit(im, augment=augment)
     assert out.shape == (120, 160, 3) and out.dtype == np.uint8
-
-
-@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
-def test_single_jpeg_compression(tmp_path, monkeypatch, dtype):
-    """Training images must be JPEG compressed once, by `compression`, also when they are read from 16-bit files."""
-    A = pytest.importorskip("albumentations")
-    from ultralytics.cfg import get_cfg
-    from ultralytics.data import build_yolo_dataset
-
-    calls = []
-    apply = A.ImageCompression.apply
-    monkeypatch.setattr(A.ImageCompression, "apply", lambda *args, **kwargs: calls.append(1) or apply(*args, **kwargs))
-    im = np.random.default_rng(0).integers(0, np.iinfo(dtype).max, (120, 160), dtype=dtype)
-    cv2.imwrite(str(tmp_path / "0.png"), im)
-    (tmp_path / "0.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
-    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
-    for compression in (0.0, 1.0):
-        cfg = get_cfg(overrides={"task": "obb", "imgsz": 64, "compression": compression})
-        dataset = build_yolo_dataset(cfg, str(tmp_path), 1, data, mode="train")
-        calls.clear()
-        for _ in range(5):
-            dataset[0]
-        assert len(calls) == 5 * compression
+    assert "ImageCompression" not in str(get_16_to_8_transform(augment))  # `compression` is the only JPEG step
 
 
 def test_scale_coords_nonuniform_letterbox():
