@@ -1526,7 +1526,7 @@ class RandomHSV(BaseTransform):
 
             im_hsv = cv2.cvtColor(img, cv2.COLOR_BGR2HSV)
             lut = np.stack((lut_hue, lut_sat, lut_val), -1).reshape(1, 256, 3)  # single 3-channel LUT
-            cv2.cvtColor(cv2.LUT(im_hsv, lut), cv2.COLOR_HSV2BGR, dst=img)  # no return needed
+            labels["img"] = cv2.cvtColor(cv2.LUT(im_hsv, lut), cv2.COLOR_HSV2BGR)  # new array, img may be cached
         return labels
 
 
@@ -2101,6 +2101,44 @@ class CopyPaste(BaseMixTransform):
         return labels
 
 
+class Weather(BaseTransform):
+    """Rain or light fog on color images. Gray images, such as thermal, stay as they are.
+
+    Attributes:
+        p (float): Probability of rain or fog.
+        transform (albumentations.Compose | None): Rain or fog, None if `p` is 0 or Albumentations is not installed.
+    """
+
+    def __init__(self, p: float = 0.0) -> None:
+        """Initialize the rain and fog transforms.
+
+        Args:
+            p (float): Probability of rain or fog.
+        """
+        self.p, self.transform = p, None
+        if not p:
+            return
+        prefix = colorstr("weather: ")
+        try:
+            import albumentations as A
+
+            rain, fog = A.RandomRain(p=1.0, blur_value=3), A.RandomFog(p=1.0, fog_coef_range=(0.1, 0.3))
+            self.transform = A.Compose([A.OneOf([rain, fog], p=1.0)])
+            LOGGER.info(f"{prefix}RandomRain or RandomFog on color images, p={p}")
+        except ImportError:
+            LOGGER.warning(f"{prefix}ignored, it needs the albumentations package")
+
+    def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
+        """Add rain or fog to a color image with probability `p`."""
+        im = labels["img"]
+        if self.transform is None or random.random() >= self.p or im.shape[2] != 3 or (im == im[..., :1]).all():
+            return labels
+        if hasattr(self.transform, "set_random_seed") and self.transform.seed != torch.initial_seed():
+            self.transform.set_random_seed(torch.initial_seed())  # each DataLoader worker differs, see Albumentations
+        labels["img"] = self.transform(image=im)["image"]
+        return labels
+
+
 class Albumentations(BaseTransform):
     """Albumentations transformations for image augmentation.
 
@@ -2134,7 +2172,6 @@ class Albumentations(BaseTransform):
         transforms: list | None = None,
         flip_idx: list[int] | None = None,
         compression: float = 0.0,
-        weather: float = 0.0,
     ) -> None:
         """Initialize the Albumentations transform object for YOLO bbox formatted parameters.
 
@@ -2148,11 +2185,10 @@ class Albumentations(BaseTransform):
                 in checkpoints. If None, uses default transforms.
             flip_idx (list[int] | None): Keypoint index mapping for reflection transforms.
             compression (float): Probability of the default JPEG compression transform (quality 50-100).
-            weather (float): Probability of rain or light fog, on color images only.
         """
         self.p = p
         self.flip_idx = flip_idx
-        self.transform = self.weather = None
+        self.transform = None
         prefix = colorstr("albumentations: ")
 
         try:
@@ -2204,12 +2240,7 @@ class Albumentations(BaseTransform):
                 if self.contains_spatial
                 else A.Compose(T)
             )
-            if weather:
-                rain, fog = A.RandomRain(p=1.0, blur_value=3), A.RandomFog(p=1.0, fog_coef_range=(0.1, 0.3))
-                self.weather = A.Compose([A.OneOf([rain, fog], p=weather)])
             LOGGER.info(prefix + ", ".join(f"{x}".replace("always_apply=False, ", "") for x in T if x.p))
-            if weather:
-                LOGGER.info(f"{prefix}RandomRain or RandomFog on color images, p={weather}")
         except ImportError:  # package not installed, skip
             pass
         except Exception as e:
@@ -2254,14 +2285,10 @@ class Albumentations(BaseTransform):
         if hasattr(self.transform, "set_random_seed") and self.transform.seed != torch.initial_seed():
             # albumentations>=1.4.21 has its own RNG; seed it from this process so each DataLoader worker differs
             self.transform.set_random_seed(torch.initial_seed())
-            if self.weather:
-                self.weather.set_random_seed(torch.initial_seed() + 1)
 
         im = labels["img"]
         if im.shape[2] not in {1, 3}:  # Albumentations supports grayscale and color images only
             return labels
-        if self.weather and (im != im[..., :1]).any():  # thermal images are gray and stay as they are
-            im = labels["img"] = self.weather(image=im)["image"]
 
         if self.contains_spatial:
             cls = labels["cls"]
@@ -2330,7 +2357,7 @@ class Albumentations(BaseTransform):
                         keypoints[..., 0] /= w
                         keypoints[..., 1] /= h
                     instances.update(np.array(new["bboxes"], dtype=np.float32).reshape(-1, 4), keypoints=keypoints)
-                labels["img"] = new["image"]
+                labels["img"], labels["resized_shape"] = new["image"], (h, w)
                 labels["cls"] = cls[i].reshape(-1, 1)
                 labels["instances"] = instances
                 if mask is not None:
@@ -2891,7 +2918,17 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
         >>> hyp.augmentations = augmentations
         >>> transforms = v8_transforms(dataset, imgsz=640, hyp=hyp)
     """
+    flip_idx = dataset.data.get("flip_idx", [])  # for keypoints augmentation
+    color = [
+        Albumentations(
+            p=1.0, transforms=getattr(hyp, "augmentations", None), flip_idx=flip_idx, compression=hyp.compression
+        ),
+        RandomHSV(hgain=hyp.hsv_h, sgain=hyp.hsv_s, vgain=hyp.hsv_v),
+    ]
+    # Steps for each source image, before mosaic and geometry. Add new per-image augmentations here.
+    image = Compose([Weather(p=hyp.weather), *(color if hyp.pre_mosaic else [])])
     mosaic = Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value)
+    mosaic.pre_transform = image  # the other images of the mosaic
     affine = RandomPerspective(
         degrees=hyp.degrees,
         translate=hyp.translate,
@@ -2903,19 +2940,18 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
         preserve_obb=getattr(dataset, "use_obb", False),
     )
 
-    pre_transform = Compose([mosaic, affine])
+    pre_transform = Compose([image, mosaic, affine])
     if hyp.copy_paste_mode == "flip":
-        pre_transform.insert(1, CopyPaste(dataset, p=hyp.copy_paste, mode=hyp.copy_paste_mode))
+        pre_transform.insert(2, CopyPaste(dataset, p=hyp.copy_paste, mode=hyp.copy_paste_mode))
     else:
         pre_transform.append(
             CopyPaste(
                 dataset,
-                pre_transform=Compose([Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value), affine]),
+                pre_transform=Compose([image, mosaic, affine]),
                 p=hyp.copy_paste,
                 mode=hyp.copy_paste_mode,
             )
         )
-    flip_idx = dataset.data.get("flip_idx", [])  # for keypoints augmentation
     if getattr(dataset, "use_keypoints", False):
         kpt_shape = dataset.data.get("kpt_shape", None)
         if len(flip_idx) == 0 and (hyp.fliplr > 0.0 or hyp.flipud > 0.0):
@@ -2929,14 +2965,7 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
             pre_transform,
             MixUp(dataset, pre_transform=pre_transform, p=hyp.mixup),
             CutMix(dataset, pre_transform=pre_transform, p=hyp.cutmix),
-            Albumentations(
-                p=1.0,
-                transforms=getattr(hyp, "augmentations", None),
-                flip_idx=flip_idx,
-                compression=hyp.compression,
-                weather=hyp.weather,
-            ),
-            RandomHSV(hgain=hyp.hsv_h, sgain=hyp.hsv_s, vgain=hyp.hsv_v),
+            *([] if hyp.pre_mosaic else color),
             RandomFlip(direction="vertical", p=hyp.flipud, flip_idx=flip_idx),
             RandomFlip(direction="horizontal", p=hyp.fliplr, flip_idx=flip_idx),
         ]
