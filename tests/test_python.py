@@ -1921,7 +1921,7 @@ def test_horizon_top_conf_index():
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])
 def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
-    """Weather must run on each color image before mosaic, and with `pre_mosaic` the Albumentations steps too."""
+    """Rain must fall on each color image before mosaic, and with `pre_mosaic` the Albumentations steps too."""
     A = pytest.importorskip("albumentations")
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_yolo_dataset
@@ -1931,35 +1931,17 @@ def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
     for name, im in images.items():
         cv2.imwrite(str(tmp_path / f"{name}.png"), im)
         (tmp_path / f"{name}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
-    cfg = get_cfg(overrides={"imgsz": 160, "weather": 1.0, "horizon": True, "pre_mosaic": pre_mosaic, "mosaic": 1.0})
+    cfg = get_cfg(overrides={"imgsz": 160, "rain": 1.0, "hsv_v": 0.9, "pre_mosaic": pre_mosaic, "mosaic": 1.0})
     shapes = []
     cfg.augmentations = [A.Lambda(image=lambda x, **_: shapes.append(x.shape) or x, p=1.0)]
     data = {"names": {0: "boat"}, "nc": 1, "channels": 3}
     dataset = build_yolo_dataset(cfg, str(tmp_path), batch=2, data=data, mode="train")
     assert dataset[0]["img"].shape == (3, 160, 160)
     assert len(shapes) == (4 if pre_mosaic else 1)  # once per image, or once per mosaic
-    weather = dataset.transforms.transforms[0].transforms[0].transforms[0]  # first of the steps per image
-    assert weather.horizon  # haze follows the horizon only with this setting
+    rain = dataset.transforms.transforms[0].transforms[0].transforms[0]  # first of the steps per image
     for i, name in enumerate(images):
-        assert np.array_equal(weather(dataset.get_image_and_label(i))["img"], images[name]) == (name == "gray")
+        assert np.array_equal(rain(dataset.get_image_and_label(i))["img"], images[name]) == (name == "gray")
         assert np.array_equal(dataset.load_image(i)[0], images[name])  # cached images must not change
-
-
-def test_haze_at_horizon():
-    """Haze must hide a tilted horizon, keep its label and leave the sea far below it clear."""
-    from ultralytics.data.augment import Weather
-    from ultralytics.utils.instance import Instances
-
-    x, y = np.meshgrid(np.arange(200), np.arange(400))
-    sea = y - (150 + 0.5 * x)  # pixels below the line
-    im = np.where(sea[..., None] > 0, 40, 200).astype(np.uint8).repeat(3, 2)
-    box = np.array([[[0, 148], [199, 247.5], [199, 251.5], [0, 152]]], dtype=np.float32)  # thin box on the line
-    box /= (200, 400)
-    instances = Instances(np.zeros((1, 4)), box.copy(), normalized=True)
-    hazy = Weather(horizon=True).haze(im, 0.99, instances).astype(int)
-    assert np.array_equal(instances.segments, box)
-    assert abs(hazy - 200)[abs(sea) < 2].max() < 10
-    assert (hazy < 100)[sea > 200].all()
 
 
 @pytest.mark.parametrize("augment", [False, True])
