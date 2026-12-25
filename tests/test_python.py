@@ -2034,6 +2034,23 @@ def test_val_native(tmp_path):
     assert seen == len(shapes) and len(batches) == 5  # 4 + 1, 1 + 1 (81,920 pixels each), 1
 
 
+def test_scaleup(tmp_path):
+    """Small training images must keep their size with `scaleup=0`, but fill their tile while mosaic is on."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    for i in range(4):
+        cv2.imwrite(str(tmp_path / f"{i}.png"), np.full((64, 80, 3), 200, dtype=np.uint8))
+        (tmp_path / f"{i}.txt").write_text("0 0.5 0.5 0.2 0.2\n")
+    data = {"names": {0: "item"}, "nc": 1, "channels": 3}
+    for scaleup, small, large in ((0.0, (64, 80), (128, 160)), (1.0, (128, 160), (128, 160))):
+        cfg = get_cfg(overrides={"task": "detect", "imgsz": 160, "scaleup": scaleup, "pre_crop": 0.5})
+        dataset = build_yolo_dataset(cfg, str(tmp_path), batch=4, data=data, mode="train")
+        assert all(dataset.get_image_and_label(i)["img"].shape[:2] == large for i in range(4))  # mosaic is on
+        dataset.close_mosaic(cfg)
+        assert all(dataset.get_image_and_label(i)["img"].shape[:2] == small for i in range(4))
+
+
 def test_haze_at_horizon():
     """Haze must hide a tilted horizon, keep its label and leave the sea far below it clear."""
     from ultralytics.data.augment import Haze

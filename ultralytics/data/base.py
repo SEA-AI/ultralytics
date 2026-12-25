@@ -162,6 +162,7 @@ class BaseDataset(Dataset):
         self.fraction = get_split_fraction(fraction, "train")
         self.channels = channels
         self.pre_crop = hyp.pre_crop if augment else 0.0  # probability of a full-resolution random crop
+        self.scaleup = hyp.scaleup if augment else 1.0  # probability of enlarging an image smaller than imgsz
         self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
         self.im_files = self.get_img_files(self.img_path)
         self.labels = self.get_labels()
@@ -555,8 +556,14 @@ class BaseDataset(Dataset):
             (dict[str, Any]): Label dictionary with image and metadata.
         """
         label = deepcopy(self.labels[index])
-        label.pop("shape", None)
-        crop = not full and random.random() < self.pre_crop
+        shape = label.pop("shape", None)
+        native = (  # keep the size of a small image
+            self.scaleup < 1
+            and not (full or self.mosaic)  # small images must fill their mosaic tile
+            and max(shape) < np.max(self.imgsz)
+            and random.random() >= self.scaleup
+        )
+        crop = not (full or native) and random.random() < self.pre_crop
         if full:
             for key in ("tile", "source_index", "source_shape"):
                 label.pop(key, None)
@@ -565,7 +572,7 @@ class BaseDataset(Dataset):
             label["ori_shape"] = label["resized_shape"] = image.shape[:2]
         else:
             label["img"], label["ori_shape"], label["resized_shape"] = (
-                self.load_image(index, resize=False) if crop or self.native else self.load_image(index)
+                self.load_image(index, resize=False) if crop or native or self.native else self.load_image(index)
             )
         label = self.update_labels_info(label)
         if crop:

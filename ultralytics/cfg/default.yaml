@@ -141,6 +141,7 @@ rain: 0.0 # (float) probability of rain on each color image, before mosaic
 haze: 0.0 # (float) probability of haze on each color image, before mosaic; with horizon=True it gets denser towards the horizon
 pre_mosaic: False # (bool) apply the Albumentations steps (JPEG, blur, custom augmentations) and HSV to each image before mosaic
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
+scaleup: 1.0 # (float) probability to enlarge training images smaller than imgsz, otherwise they get a border; always 1.0 with mosaic
 val_native: False # (bool) validate at native image size, padded to the stride, instead of resizing to imgsz
 horizon: False # (bool) treat OBB as horizon lines: plot lines, report line errors as val metrics, and use IoU50-95 as fitness
 
