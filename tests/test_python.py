@@ -1942,6 +1942,16 @@ def test_line_iou():
     assert torch.allclose(roll, torch.tensor([[0.0, 0.0, 0.0, 0.0, 45.0, 45.0]]), atol=1e-3)
 
 
+def test_horizon_fill_value():
+    """Horizon runs must pad with black unless `fill_value` is set, and other runs must keep the default."""
+    from ultralytics.cfg import get_cfg
+
+    assert get_cfg(overrides={"task": "obb"}).fill_value == 114
+    assert get_cfg(overrides={"horizon": True}).fill_value == 0
+    assert get_cfg(overrides={"horizon": True, "fill_value": 114}).fill_value == 114
+    assert get_cfg({**vars(DEFAULT_CFG), "horizon": True}).fill_value == 114  # resumed runs keep their border
+
+
 def test_horizon_metrics():
     """A missed horizon must fail every Line IoU threshold, and be left out of the percentiles."""
     from ultralytics.utils.metrics import OBBMetrics

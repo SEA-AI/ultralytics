@@ -389,6 +389,8 @@ def get_cfg(
     if overrides:
         overrides = cfg2dict(overrides)
         check_dict_alignment(cfg, overrides)
+        if overrides.get("horizon"):  # horizon models are deployed with a black border
+            overrides = {"fill_value": 0, **overrides}
         cfg = {**cfg, **overrides}  # merge cfg and overrides dicts (prefer overrides)
 
     # Special handling for numeric project/name
