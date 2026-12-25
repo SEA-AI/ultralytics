@@ -347,6 +347,7 @@ class YOLODataset(BaseDataset):
             hyp.mosaic = hyp.mosaic if self.augment and not self.rect else 0.0
             hyp.mixup = hyp.mixup if self.augment and not self.rect else 0.0
             hyp.cutmix = hyp.cutmix if self.augment and not self.rect else 0.0
+            self.mosaic = hyp.mosaic > 0
             transforms = v8_transforms(self, self.imgsz, hyp)
             if self.format_class is SemanticFormat:  # masks rasterize from self.labels; only these read polygons
                 self.use_segments = bool(hyp.copy_paste or hyp.cutmix or getattr(hyp, "augmentations", None))
@@ -604,7 +605,8 @@ class DepthDataset(YOLODataset):
         """
         # NOTE: For now following arguments are not supported
         hyp.mosaic = hyp.mixup = hyp.cutmix = hyp.copy_paste = 0.0
-        self.pre_crop = 0.0  # depth maps are loaded at the resized image shape and would not follow the crop
+        # depth maps are loaded at the resized image shape and would not follow the crop or the native size
+        self.pre_crop, self.scaleup = 0.0, 1.0
         transforms = super().build_transforms(hyp)
         if not self.augment:
             # stretch the image instead of padding
@@ -979,7 +981,8 @@ class SemanticDataset(YOLODataset):
         self.masks = {}  # masks of the buffered images, evicted with the image buffer
         self._source_mask = (None, None)
         super().__init__(*args, data=data, **kwargs)
-        self.pre_crop = 0.0  # masks are loaded at the resized image shape and would not follow the crop
+        # masks are loaded at the resized image shape and would not follow the crop or the native size
+        self.pre_crop, self.scaleup = 0.0, 1.0
 
     def update_labels(self, include_class: list[int] | None) -> None:
         """Keep selected pixel classes and synthetic polygon background; ignore other classes (255) on load.

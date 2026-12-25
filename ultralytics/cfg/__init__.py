@@ -251,6 +251,7 @@ CFG_FRACTION_KEYS = frozenset(
         "rain",
         "haze",
         "pre_crop",
+        "scaleup",
         "conf",
         "iou",
         "fraction",
