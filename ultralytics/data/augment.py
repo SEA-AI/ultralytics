@@ -2157,9 +2157,9 @@ class Weather(BaseTransform):
         """
         h, w = im.shape[:2]
         air = np.percentile(im[::8, ::8].reshape(-1, 3), 90, axis=0).astype(np.float32)
-        if self.horizon and len(instances.segments):
-            points = instances.segments[0] * ((w, h) if instances.normalized else 1)
-            dx, dy, x, y = cv2.fitLine(points.astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+        points = instances.segments[:1] * ((w, h) if instances.normalized else 1)
+        if self.horizon and len(points) and np.ptp(points[0, :, 0]) > 0.1 * w:  # a cropped stub has no clear direction
+            dx, dy, x, y = cv2.fitLine(points[0].astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
             ys, xs = np.arange(h, dtype=np.float32)[:, None], np.arange(w, dtype=np.float32)
             below = ((ys - y) * dx - (xs - x) * dy) * np.sign(dx) / h  # distance to the line, positive for the sea
             distance = np.where(below > 0, below, -0.1 * below)  # the sky is behind all the haze, so it clears slowly
