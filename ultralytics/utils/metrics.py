@@ -1567,10 +1567,10 @@ class OBBMetrics(DetMetrics):
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
         horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
-            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95. It is an
-            average recall: confidence and false horizons don't affect it. Offset95 and
-            Roll95 are the 95th-percentile offset (% of the image height) and roll (degrees) of the horizons found.
-            Missed is the percentage without a box of at least `HORIZON_CONF`, which fail every threshold.
+            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95. It is an average
+            recall: confidence and false horizons don't affect it. Offset95 and Roll95 are the 95th-percentile offset (%
+            of the image height) and roll (degrees) of the horizons found. Missed is the percentage without a box of at
+            least `HORIZON_CONF`, which fail every threshold.
     """
 
     HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
