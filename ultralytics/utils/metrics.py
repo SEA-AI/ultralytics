@@ -346,35 +346,41 @@ def probiou(
     return iou
 
 
-def horizon_errors(obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int]) -> tuple[torch.Tensor, ...]:
-    """Calculate the horizon error, offset and roll error between the long axes of oriented boxes.
+def line_iou(
+    obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int], thickness: float = 0.03
+) -> tuple[torch.Tensor, ...]:
+    """Calculate the Line IoU, offset and roll error between the long axes of oriented boxes.
+
+    Both lines are extended to the left and right image borders and given a thickness. The Line IoU is the vertical
+    overlap divided by the union of the two bands, averaged over the image columns.
 
     Args:
         obb1 (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
         obb2 (torch.Tensor): Boxes of shape (M, 5) in xywhr format, in pixels.
         shape (tuple[int, int]): Image height and width.
+        thickness (float): Vertical thickness of the lines, as a fraction of the image height.
 
     Returns:
-        error (torch.Tensor): Largest vertical distances between the lines inside the image, of shape (N, M), in % of
-            the image height.
+        iou (torch.Tensor): Line IoUs of shape (N, M), from 0 to 1.
         offset (torch.Tensor): Vertical distances at the center column, of shape (N, M), in % of the image height.
         roll (torch.Tensor): Angles of shape (N, M), from 0 to 90 degrees.
 
     References:
-        https://arxiv.org/abs/1604.02129
+        https://arxiv.org/abs/2203.10350
     """
     h, w = shape
+    cols = torch.linspace(0, w, 65, device=obb1.device)  # index 32 is the center column
 
     def line(obb):
-        """Return the height of the line at the left border, center column and right border, and its angle."""
+        """Return the height of the line at each column as a fraction of the image height, and its angle."""
         r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
-        cols = obb.new_tensor((0, w / 2, w))
-        return obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None], r
+        return (obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None]) / h, r
 
     (y1, r1), (y2, r2) = line(obb1), line(obb2)
-    dist = (y1[:, None] - y2[None]).abs() * (100 / h)  # largest at one of the borders
+    dist = (y1[:, None] - y2[None]).abs()
+    iou = ((thickness - dist).clamp(min=0) / (thickness + dist)).mean(-1)
     roll = (r1[:, None] - r2[None]).abs() % math.pi
-    return dist.amax(-1), dist[..., 1], torch.minimum(roll, math.pi - roll) * (180 / math.pi)
+    return iou, dist[..., 32] * 100, torch.minimum(roll, math.pi - roll) * (180 / math.pi)
 
 
 def batch_probiou(obb1: torch.Tensor | np.ndarray, obb2: torch.Tensor | np.ndarray, eps: float = 1e-7) -> torch.Tensor:
@@ -1561,13 +1567,13 @@ class OBBMetrics(DetMetrics):
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
         horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
-            AUC is the area under the cumulative curve of the horizon error, up to `HORIZON_MAX_ERROR`. Offset95 and
+            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95. It is an
+            average recall: confidence and false horizons don't affect it. Offset95 and
             Roll95 are the 95th-percentile offset (% of the image height) and roll (degrees) of the horizons found.
-            Missed is the percentage without a box of at least `HORIZON_CONF`, which count as failures in the AUC.
+            Missed is the percentage without a box of at least `HORIZON_CONF`, which fail every threshold.
     """
 
     HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
-    HORIZON_MAX_ERROR = 2.0  # % of the image height
 
     def __init__(
         self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None, horizon: bool = False
@@ -1577,10 +1583,10 @@ class OBBMetrics(DetMetrics):
         Args:
             names (dict[int, str], optional): Dictionary of class names.
             iouv (torch.Tensor, optional): The validator's IoU thresholds, used to name the metric keys.
-            horizon (bool): Whether to report horizon metrics and use the AUC as fitness.
+            horizon (bool): Whether to report horizon metrics and use IoU50-95 as fitness.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.horizon = dict.fromkeys(("AUC", "Offset95", "Roll95", "Missed"), 0.0) if horizon else None
+        self.horizon = dict.fromkeys(("IoU50-95", "Offset95", "Roll95", "Missed"), 0.0) if horizon else None
         if horizon:
             self.stats["horizon"] = []
 
@@ -1588,11 +1594,11 @@ class OBBMetrics(DetMetrics):
         """Process OBB metrics and summarize the horizon errors, see `DetMetrics.process`."""
         stats = super().process(save_dir, plot, on_plot)
         if self.horizon is not None and len(stats["horizon"]):
-            error, *errors = stats["horizon"].T  # infinite if missed
-            found = np.isfinite(error)
-            auc = (1 - error / self.HORIZON_MAX_ERROR).clip(0).mean()
+            iou, *errors = stats["horizon"].T  # a missed horizon has zero IoU and infinite errors
+            found = np.isfinite(errors[0])
+            ap = (iou[:, None] >= np.linspace(0.5, 0.95, 10)).mean()
             p95 = [np.percentile(x[found], 95) if found.any() else np.nan for x in errors]
-            self.horizon = dict(zip(self.horizon, map(float, (auc, *p95, 100 * (1 - found.mean())))))
+            self.horizon = dict(zip(self.horizon, map(float, (ap, *p95, 100 * (1 - found.mean())))))
         return stats
 
     @property
@@ -1610,8 +1616,8 @@ class OBBMetrics(DetMetrics):
 
     @property
     def fitness(self) -> float:
-        """Return the horizon AUC if horizon metrics are on, otherwise the fitness of the boxes."""
-        return super().fitness if self.horizon is None else self.horizon["AUC"]
+        """Return the IoU50-95 if horizon metrics are on, otherwise the fitness of the boxes."""
+        return super().fitness if self.horizon is None else self.horizon["IoU50-95"]
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):
