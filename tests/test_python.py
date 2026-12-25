@@ -2,6 +2,7 @@
 
 import contextlib
 import csv
+import math
 import os
 import platform
 import shutil
@@ -2041,6 +2042,41 @@ def test_horizon_val():
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/IoU50-95(B)" not in results[False].results_dict
     assert results[True].results_dict["metrics/IoU50-95(B)"] == results[True].fitness
+
+
+def test_val_native_model():
+    """Native validation must run end to end, with horizon metrics."""
+    results = YOLO("yolo26p-horizon-obb.yaml").val(
+        data="dota8.yaml", imgsz=32, horizon=True, val_native=True, plots=False
+    )
+    assert 0 <= results.results_dict["metrics/IoU50-95(B)"] <= 1
+
+
+def test_val_native(tmp_path):
+    """Native validation must keep every image at its own size, padded to the stride, and cap the pixels per batch."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_dataloader, build_yolo_dataset
+
+    shapes = [(100, 160)] * 5 + [(256, 320)] * 2 + [(70, 90)]
+    for i, (h, w) in enumerate(shapes):
+        cv2.imwrite(str(tmp_path / f"{i}.png"), np.random.default_rng(i).integers(0, 255, (h, w, 3), dtype=np.uint8))
+        (tmp_path / f"{i}.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
+    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 160, "val_native": True})
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=4, data=data, mode="val", rect=True)
+    batches = list(build_dataloader(dataset, batch=4, workers=0, shuffle=False))
+    seen = 0
+    for b in batches:
+        n, _, h, w = b["img"].shape
+        assert n == 1 or n * h * w <= 4 * 160 * 160
+        for im, (h0, w0), f, box in zip(b["img"], b["ori_shape"], b["im_file"], b["bboxes"]):
+            assert (h, w) == (math.ceil(h0 / 32) * 32, math.ceil(w0 / 32) * 32)
+            top, left = round((h - h0) / 2 - 0.1), round((w - w0) / 2 - 0.1)
+            source = torch.from_numpy(cv2.imread(f)[..., ::-1].copy()).permute(2, 0, 1)
+            assert torch.equal(im[:, top : top + h0, left : left + w0], source)  # no pixel was resampled
+            assert torch.allclose(box[0] * w, torch.tensor(left + w0 / 2), atol=0.6)
+            seen += 1
+    assert seen == len(shapes) and len(batches) == 5  # 4 + 1, 1 + 1 (81,920 pixels each), 1
 
 
 @pytest.mark.parametrize("augment", [False, True])
