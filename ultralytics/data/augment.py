@@ -2138,6 +2138,58 @@ class Rain(BaseTransform):
         return labels
 
 
+class Haze(BaseTransform):
+    """Haze on color images. Gray images, such as thermal, stay as they are, and labels never change.
+
+    With `horizon`, haze gets denser towards the labeled horizon line, and can hide it. Otherwise it is even.
+
+    Attributes:
+        p (float): Probability of haze.
+        horizon (bool): Whether the oriented boxes are horizon lines.
+    """
+
+    def __init__(self, p: float = 0.0, horizon: bool = False) -> None:
+        """Initialize the haze transform.
+
+        Args:
+            p (float): Probability of haze.
+            horizon (bool): Whether the oriented boxes are horizon lines.
+        """
+        self.p, self.horizon = p, horizon
+
+    def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
+        """Add haze to a color image with probability `p`."""
+        im = labels["img"]
+        if self.p and random.random() < self.p and im.shape[2] == 3 and not (im == im[..., :1]).all():
+            labels["img"] = self.haze(im, random.uniform(0.2, 0.99), labels["instances"])
+        return labels
+
+    def haze(self, im: np.ndarray, density: float, instances: Instances) -> np.ndarray:
+        """Blend an image into the color of its bright sky.
+
+        Args:
+            im (np.ndarray): Color image with shape (H, W, 3).
+            density (float): Share of the haze color at the horizon, from 0 to below 1.
+            instances (Instances): Labels of the image.
+
+        Returns:
+            (np.ndarray): New image with haze.
+        """
+        h, w = im.shape[:2]
+        air = np.percentile(im[::8, ::8].reshape(-1, 3), 90, axis=0).astype(np.float32)
+        points = instances.segments[:1] * ((w, h) if instances.normalized else 1)
+        if self.horizon and len(points) and np.ptp(points[0, :, 0]) > 0.1 * w:  # a cropped stub has no clear direction
+            dx, dy, x, y = cv2.fitLine(points[0].astype(np.float32), cv2.DIST_L2, 0, 0.01, 0.01).ravel()
+            ys, xs = np.arange(h, dtype=np.float32)[:, None], np.arange(w, dtype=np.float32)
+            below = ((ys - y) * dx - (xs - x) * dy) * np.sign(dx) / h  # distance to the line, positive for the sea
+            distance = np.where(below > 0, below, -0.1 * below)  # the sky is behind all the haze, so it clears slowly
+            # Beer-Lambert law: the range to the sea grows with 1 / distance to the horizon, limited at 2% of the height
+            keep = cv2.exp(np.log(1 - density) * 0.02 / (distance + 0.02))[..., None]
+        else:
+            keep = np.float32(1 - 0.5 * density)
+        return (im * keep + air * (1 - keep)).astype(np.uint8)
+
+
 class Albumentations(BaseTransform):
     """Albumentations transformations for image augmentation.
 
@@ -2925,7 +2977,8 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
         RandomHSV(hgain=hyp.hsv_h, sgain=hyp.hsv_s, vgain=hyp.hsv_v),
     ]
     # Steps for each source image, before mosaic and geometry. Add new per-image augmentations here.
-    image = Compose([Rain(p=hyp.rain), *(color if hyp.pre_mosaic else [])])
+    haze = Haze(p=hyp.haze, horizon=hyp.horizon)
+    image = Compose([Rain(p=hyp.rain), haze, *(color if hyp.pre_mosaic else [])])
     mosaic = Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value)
     mosaic.pre_transform = image  # the other images of the mosaic
     affine = RandomPerspective(
