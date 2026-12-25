@@ -249,6 +249,7 @@ CFG_FRACTION_KEYS = frozenset(
         "erasing",
         "compression",
         "rain",
+        "haze",
         "pre_crop",
         "conf",
         "iou",
