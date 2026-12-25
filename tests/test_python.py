@@ -2001,6 +2001,18 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_weather_color_only():
+    """Weather must change color images and leave gray (thermal) images untouched."""
+    pytest.importorskip("albumentations")
+    from ultralytics.data.augment import Albumentations
+
+    weather = Albumentations(transforms=[], weather=1.0)
+    color = np.random.default_rng(0).integers(0, 255, (120, 160, 3), dtype=np.uint8)
+    gray = np.repeat(color[..., :1], 3, axis=2)
+    assert not np.array_equal(weather({"img": color.copy()})["img"], color)
+    assert np.array_equal(weather({"img": gray.copy()})["img"], gray)
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""
