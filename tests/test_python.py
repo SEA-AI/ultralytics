@@ -2104,6 +2104,29 @@ def test_convert_16bit_to_8bit(augment):
     assert out.shape == (120, 160, 3) and out.dtype == np.uint8
 
 
+@pytest.mark.parametrize("dtype", [np.uint8, np.uint16])
+def test_single_jpeg_compression(tmp_path, monkeypatch, dtype):
+    """Training images must be JPEG compressed once, by `compression`, also when they are read from 16-bit files."""
+    A = pytest.importorskip("albumentations")
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    calls = []
+    apply = A.ImageCompression.apply
+    monkeypatch.setattr(A.ImageCompression, "apply", lambda *args, **kwargs: calls.append(1) or apply(*args, **kwargs))
+    im = np.random.default_rng(0).integers(0, np.iinfo(dtype).max, (64, 64), dtype=dtype)
+    cv2.imwrite(str(tmp_path / "0.png"), im)
+    (tmp_path / "0.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
+    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
+    for compression in (0.0, 1.0):
+        cfg = get_cfg(overrides={"task": "obb", "imgsz": 64, "compression": compression})
+        dataset = build_yolo_dataset(cfg, str(tmp_path), 1, data, mode="train")
+        calls.clear()
+        for _ in range(5):
+            dataset[0]
+        assert len(calls) == 5 * compression
+
+
 def test_scale_coords_nonuniform_letterbox():
     """Coordinate scaling must invert independent height and width gains from stretched preprocessing."""
     from ultralytics.data.augment import LetterBox
