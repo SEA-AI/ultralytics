@@ -290,6 +290,7 @@ CFG_BOOL_KEYS = frozenset(
         "verbose",
         "deterministic",
         "single_cls",
+        "pre_mosaic",
         "rect",
         "cos_lr",
         "overlap_mask",
