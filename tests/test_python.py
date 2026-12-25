@@ -1943,6 +1943,20 @@ def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
         assert np.array_equal(dataset.load_image(i)[0], images[name])  # cached images must not change
 
 
+def test_haze_at_horizon():
+    """Haze must hide a tilted horizon and leave the areas far from it clear."""
+    from ultralytics.data.augment import Weather
+    from ultralytics.utils.instance import Instances
+
+    x, y = np.meshgrid(np.arange(200), np.arange(400))
+    sea = y - (150 + 0.5 * x)  # pixels below the line
+    im = np.where(sea[..., None] > 0, 40, 200).astype(np.uint8).repeat(3, 2)
+    box = np.array([[[0, 148], [199, 247.5], [199, 251.5], [0, 152]]], dtype=np.float32)  # thin box on the line
+    hazy = Weather(horizon=True).haze(im, 0.99, Instances(np.zeros((1, 4)), box, normalized=False)).astype(int)
+    assert abs(hazy - 200)[abs(sea) < 2].max() < 10
+    assert (hazy < 100)[sea > 200].all()
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""
