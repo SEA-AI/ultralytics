@@ -1601,6 +1601,7 @@ class OBBMetrics(DetMetrics):
         self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
         self.camera_curves = None
         if horizon:
+            self._ap_fields = (("Horizon", "tp", "box"),)  # names end in (H)
             self.stats.update(tp_height=[], tp_tilt=[], pred_camera=[], target_camera=[])
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
@@ -1630,7 +1631,7 @@ class OBBMetrics(DetMetrics):
             (p, totals[2], "P", "Confidence", "Precision"),
             (r, totals[3], "R", "Confidence", "Recall"),
         ):
-            file = save_dir / f"Box{file}_curve.svg"
+            file = save_dir / f"Horizon{file}_curve.svg"
             _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap if ys is pr else None, (total, box.map50))
 
     @property
@@ -1644,7 +1645,7 @@ class OBBMetrics(DetMetrics):
     @property
     def keys(self) -> list[str]:
         """Return a list of keys for accessing specific metrics."""
-        return super().keys + [f"metrics/{k}(B)" for k in self.horizon or ()]
+        return super().keys + [f"metrics/{k}(H)" for k in self.horizon or ()]
 
     def mean_results(self) -> list[float]:
         """Return mean precision, recall, mAP50, mAP50-95, and the horizon metrics if they are on."""

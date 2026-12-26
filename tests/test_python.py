@@ -1976,11 +1976,11 @@ def test_horizon_val():
 
     model = YOLO("yolo26p-horizon-obb.yaml")
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
-    assert "metrics/Height50-95(B)" not in results[False].results_dict
-    assert results[True].results_dict["metrics/mAP50-95(B)"] == results[True].fitness
+    assert "metrics/mAP50-95(B)" in results[False].results_dict
+    assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
     metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
     names = {f.name for f in metrics.save_dir.iterdir()}
-    assert {"BoxPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
+    assert {"HorizonPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
     names, curves = metrics.camera_curves
     assert len(metrics.curves_results[0][1]) == len(names) and names[0] == "all"  # and one curve per camera type
     assert np.array_equal(curves[1][0], metrics.box.f1_curve[0])  # over all images, not the mean of the cameras
@@ -1999,7 +1999,7 @@ def test_horizon_curves(tmp_path, cameras, curves):
         metrics.update_stats(stat)
     metrics.process(save_dir=tmp_path, plot=True)
     assert [len(y) for _, y, *_ in metrics.curves_results] == [curves] * 4
-    assert (tmp_path / "BoxPR_curve.svg").exists()
+    assert (tmp_path / "HorizonPR_curve.svg").exists()
 
 
 def test_plot_horizon_labels(tmp_path):
@@ -2059,7 +2059,7 @@ def test_val_native_model():
     results = YOLO("yolo26p-horizon-obb.yaml").val(
         data="dota8.yaml", imgsz=32, horizon=True, val_native=True, plots=False
     )
-    assert 0 <= results.results_dict["metrics/Tilt50-95(B)"] <= 1
+    assert 0 <= results.results_dict["metrics/Tilt50-95(H)"] <= 1
 
 
 def test_val_native(tmp_path):
