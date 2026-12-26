@@ -1978,7 +1978,7 @@ def test_horizon_val():
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/mAP50-95(B)" in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
-    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
+    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, merge_topk=64, conf=0.0, single_cls=True)
     names = {f.name for f in metrics.save_dir.iterdir()}
     assert {"HorizonPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
     names, curves = metrics.camera_curves
@@ -2014,15 +2014,15 @@ def test_plot_horizon_labels(tmp_path):
         assert (tmp_path / str(n) / "labels.jpg").exists()
 
 
-def test_merge_horizons():
+def test_merge_rbox_lines():
     """Merged horizons must follow the boxes that agree, not the outlier, whatever their box position and long side."""
-    from ultralytics.utils.ops import merge_horizons
+    from ultralytics.utils.ops import merge_rbox_lines
 
     a, right = 0.1, math.pi / 2
     y = [256 + (x - 320) * math.tan(a) for x in (100, 320, 600)]
     line = [[100, y[0], 90, 5, a], [320, y[1], 5, 700, a - right], [600, y[2], 80, 5, a]]  # one line, three boxes
     boxes, conf = torch.tensor([[320.0, 100.0, 640.0, 15.0, -0.3], *line]), torch.tensor([0.5, 0.6, 0.4, 0.4])
-    x, y, w, h, r = merge_horizons(boxes, conf, (512, 640)).tolist()
+    x, y, w, h, r = merge_rbox_lines(boxes, conf, (512, 640)).tolist()
     assert (x, h) == (320, 5) and w >= 640
     assert abs(y - 256) < 0.5 and abs(r - a) < 0.002
 
@@ -2054,15 +2054,15 @@ def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
         assert np.array_equal(dataset.load_image(i)[0], images[name])  # cached images must not change
 
 
-def test_val_native_model():
+def test_val_orig_size_model():
     """Native validation must run end to end, with horizon metrics."""
     results = YOLO("yolo26p-horizon-obb.yaml").val(
-        data="dota8.yaml", imgsz=32, horizon=True, val_native=True, plots=False
+        data="dota8.yaml", imgsz=32, horizon=True, val_orig_size=True, plots=False
     )
     assert 0 <= results.results_dict["metrics/Tilt50-95(H)"] <= 1
 
 
-def test_val_native(tmp_path):
+def test_val_orig_size(tmp_path):
     """Native validation must keep every image at its own size, padded to the stride, and cap the pixels per batch."""
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_dataloader, build_yolo_dataset
@@ -2072,7 +2072,7 @@ def test_val_native(tmp_path):
         cv2.imwrite(str(tmp_path / f"{i}.png"), np.random.default_rng(i).integers(0, 255, (h, w, 3), dtype=np.uint8))
         (tmp_path / f"{i}.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
     data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
-    cfg = get_cfg(overrides={"task": "obb", "imgsz": 160, "val_native": True})
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 160, "val_orig_size": True})
     dataset = build_yolo_dataset(cfg, str(tmp_path), batch=4, data=data, mode="val", rect=True)
     batches = list(build_dataloader(dataset, batch=4, workers=0, shuffle=False))
     seen = 0
