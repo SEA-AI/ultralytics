@@ -1981,7 +1981,9 @@ def test_horizon_val():
     metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
     names = {f.name for f in metrics.save_dir.iterdir()}
     assert {"BoxPR_curve.svg", "val_batch0_pred.jpg", "val_batch0_raw.jpg", "val_worst_pred.jpg"} <= names
-    assert len(metrics.curves_results[0][1]) == len(metrics.camera_curves[0])  # one curve per camera type
+    names, curves = metrics.camera_curves
+    assert len(metrics.curves_results[0][1]) == len(names) and names[0] == "all"  # and one curve per camera type
+    assert np.array_equal(curves[1][0], metrics.box.f1_curve[0])  # over all images, not the mean of the cameras
 
 
 def test_plot_horizon_labels(tmp_path):

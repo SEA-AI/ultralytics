@@ -1616,21 +1616,21 @@ class OBBMetrics(DetMetrics):
         results = ap_per_class(stats["tp"], stats["conf"], stats["pred_camera"], stats["target_camera"])
         ap, cameras, p, r, f1, x, pr = results[5:]
         names = [("thermal", "RGB")[i] for i in cameras]
-        self.camera_curves = names, (pr, f1, p, r)
+        box = self.box
+        totals = [curve[0] for curve in (box.prec_values, box.f1_curve, box.p_curve, box.r_curve)]
+        self.camera_curves = ["all", *names], [np.vstack((t, ys)) for t, ys in zip(totals, (pr, f1, p, r))]
         for ys, total, file, xlabel, ylabel in (
-            (pr, self.box.prec_values, "PR", "Recall", "Precision"),
-            (f1, self.box.f1_curve, "F1", "Confidence", "F1"),
-            (p, self.box.p_curve, "P", "Confidence", "Precision"),
-            (r, self.box.r_curve, "R", "Confidence", "Recall"),
+            (pr, totals[0], "PR", "Recall", "Precision"),
+            (f1, totals[1], "F1", "Confidence", "F1"),
+            (p, totals[2], "P", "Confidence", "Precision"),
+            (r, totals[3], "R", "Confidence", "Recall"),
         ):
             file = save_dir / f"Box{file}_curve.svg"
-            _plot_curve(
-                x, ys, names, xlabel, ylabel, file, on_plot, ap if ys is pr else None, (total[0], self.box.map50)
-            )
+            _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap if ys is pr else None, (total, box.map50))
 
     @property
     def curves_results(self) -> list:
-        """Return the curves of each class, or of thermal and RGB images if horizon metrics are on."""
+        """Return the curves of each class, or of all, thermal and RGB images if horizon metrics are on."""
         curves = super().curves_results
         return [[x, y, *axes] for (x, _, *axes), y in zip(curves, self.camera_curves[1])] if self.horizon else curves
 
