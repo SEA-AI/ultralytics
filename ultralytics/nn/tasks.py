@@ -57,6 +57,7 @@ from ultralytics.nn.modules import (
     GhostConv,
     HGBlock,
     HGStem,
+    HorizonOBB,
     ImagePoolingAttn,
     Index,
     LRPCHead,
@@ -94,6 +95,7 @@ from ultralytics.utils.checks import REMOTE_FILE_PREFIXES, check_file, check_suf
 from ultralytics.utils.loss import (
     DepthLoss26,
     E2ELoss,
+    HorizonLoss,
     PoseLoss26,
     SegmentLoss26,
     SemanticSegmentationLoss,
@@ -685,6 +687,8 @@ class OBBModel(DetectionModel):
 
     def init_criterion(self):
         """Initialize the loss criterion for the model."""
+        if isinstance(self.model[-1], HorizonOBB):
+            return HorizonLoss(self)
         return E2ELoss(self, v8OBBLoss) if getattr(self.model[-1], "one2one_cv2", None) is not None else v8OBBLoss(self)
 
 
@@ -2247,7 +2251,7 @@ def parse_model(d, ch, verbose=True):
                 m.legacy = legacy
         elif m is Depth:
             args = [*args[:1], [ch[x] for x in f]]  # c_mid, ch tuple; drops the legacy mode arg old checkpoints store
-        elif m is SemanticSegment:
+        elif m in frozenset({SemanticSegment, HorizonOBB}):
             args.append([ch[x] for x in f])  # nc, ch tuple
         elif m is v10Detect:
             args.append([ch[x] for x in f])
@@ -2373,7 +2377,7 @@ def guess_model_task(model):
                 return "classify"
             elif isinstance(m, Pose):
                 return "pose"
-            elif isinstance(m, OBB):
+            elif isinstance(m, (OBB, HorizonOBB)):
                 return "obb"
             elif isinstance(m, Depth):
                 return "depth"

@@ -114,6 +114,7 @@ class OBBValidator(DetectionValidator):
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
         raw = preds[0] if isinstance(preds, (list, tuple)) else preds
+        self.maps = preds[1] if isinstance(preds, (list, tuple)) and isinstance(preds[1], torch.Tensor) else None
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
@@ -141,15 +142,20 @@ class OBBValidator(DetectionValidator):
                 box = preds[i]["bboxes"]
                 pred = {**preds[i], "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
                 target = batch["bboxes"][batch["batch_idx"] == i] * box.new_tensor([w / side, h / side] * 2 + [1])
-                self.worst.append((iou, batch["im_file"][i], im, pred, target))
+                cells = None
+                if self.maps is not None:  # cells outside the image have no trust
+                    pad = [n * self.maps.shape[-1] // w for n in (side - w, side - h)]
+                    cells = F.pad(self.maps[i], (0, pad[0], 0, pad[1]), value=-20).cpu().numpy()
+                self.worst.append((iou, batch["im_file"][i], im, pred, target, cells))
                 self.worst = sorted(self.worst, key=lambda x: x[0])[:16]
 
     def finalize_metrics(self) -> None:
         """Plot the images with the lowest Line IoU, and set the final values of the metrics."""
         if self.worst:
-            _, files, ims, preds, targets = zip(*self.worst)
+            _, files, ims, preds, targets, cells = zip(*self.worst)
             targets = torch.cat([F.pad(t, (1, 0), value=i) for i, t in enumerate(targets)])  # batch index first
             batch = {"img": torch.stack(ims), "im_file": files, "targets": targets}
+            self.maps = None if self.maps is None else cells
             self.plot_predictions(batch, list(preds), "_worst")
         super().finalize_metrics()
 
@@ -191,6 +197,8 @@ class OBBValidator(DetectionValidator):
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
         if "targets" in batch:
             batched_preds["targets"] = batch["targets"]
+        if self.metrics.horizon is not None:
+            batched_preds["maps"] = self.maps
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,
