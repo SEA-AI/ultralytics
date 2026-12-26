@@ -154,19 +154,16 @@ class OBBValidator(DetectionValidator):
             self.worst = sorted([*self.worst, (error, self.horizon_tiles(batch, i))], key=lambda t: -t[0])[:16]
 
     def horizon_tiles(self, batch: dict[str, Any], i: int, size: tuple[int, int] = (640, 640)) -> tuple:
-        """Return image i with its label and prediction, the same with the raw boxes, and its caption."""
+        """Return image i with its label and prediction, and the same with the raw boxes."""
         x = self.raw[i]
         boxes = x[x[:, 4].argsort(descending=True)[:16].flip(0)][:, [0, 1, 2, 3, -1]].float().cpu().numpy()
-        tiles = (horizon_tile(batch["img"][i], self.lines[i], size, b) for b in (None, boxes))
-        return (*tiles, f"{self.error[i]:.0f} px  {self.conf[i]:.2f}  {Path(batch['im_file'][i]).stem[-8:]}")
+        caption = f"{self.error[i]:.0f} px  {self.conf[i]:.2f}  {Path(batch['im_file'][i]).stem}"
+        return tuple(horizon_tile(batch["img"][i], self.lines[i], size, caption, b) for b in (None, boxes))
 
     def plot_tiles(self, tiles: list[tuple], name: str) -> None:
         """Plot the tiles of `horizon_tiles` as a grid with the predictions and a grid with the raw output."""
-        pred, raw, captions = zip(*tiles)
-        for kind, images in (("pred", pred), ("raw", raw)):
-            self._plot_images(
-                labels={}, images=np.stack(images), paths=captions, fname=self.save_dir / f"{name}_{kind}.jpg"
-            )
+        for kind, images in zip(("pred", "raw"), zip(*tiles)):
+            self._plot_images(labels={}, images=np.stack(images), fname=self.save_dir / f"{name}_{kind}.jpg")
 
     def finalize_metrics(self) -> None:
         """Plot the images with the largest horizon errors, and set the final values of the metrics."""

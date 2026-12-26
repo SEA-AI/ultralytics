@@ -8,6 +8,7 @@ import math
 import re
 from collections.abc import Callable
 from functools import lru_cache
+from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from typing import Any
 
@@ -16,7 +17,7 @@ import numpy as np
 import torch
 from PIL import Image, ImageColor
 
-from ultralytics.utils import IS_JUPYTER, LOGGER, TryExcept, ops, threaded
+from ultralytics.utils import IS_JUPYTER, LOGGER, NUM_THREADS, TryExcept, ops, threaded
 from ultralytics.utils.checks import FONT, is_ascii
 from ultralytics.utils.files import increment_path
 from ultralytics.utils.plots import Plots, _font, _font_name, _image_draw, _rtl
@@ -807,10 +808,12 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
 
 
 def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot=None):
-    """Plot the lines, heights and tilts of horizon labels, and the image sizes.
+    """Plot the lines, heights and tilts of horizon labels for thermal and RGB images, and the image sizes.
+
+    At most 2,000 labels are drawn, because their images are read to tell thermal from RGB.
 
     Args:
-        labels (list[dict[str, Any]]): Dataset labels with the image 'shape' and the normalized corners in 'segments'.
+        labels (list[dict[str, Any]]): Dataset labels with the 'im_file', the image 'shape' and the normalized corners in 'segments'.
         save_dir (Path, optional): Directory to save the plot.
         on_plot (Callable, optional): Function to call after plot is saved.
     """
@@ -826,27 +829,41 @@ def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot
     left = 1 - (ends[:, 0, 1] - ends[:, 0, 0] * slope) / height  # from the bottom edge, as a share of the image height
     right = left - slope * width / height
     n = len(ends)
+    files = [lb["im_file"] for lb in labels for _ in lb["segments"]]
+    sample = np.linspace(0, n - 1, min(n, 2000)).astype(int)
 
-    chart.panel("Horizon lines", f"{min(n, 500):,} of {n:,}", (8, 8, 784, 784))
+    def is_rgb(i):
+        """Return whether the channels of an image differ."""
+        im = cv2.imread(files[i])  # 8 bits, 3 channels
+        return im is not None and bool((im != im[..., :1]).any())
+
+    with ThreadPool(NUM_THREADS) as pool:
+        rgb = np.array(pool.map(is_rgb, sample), dtype=bool)
+    cameras = [(k, sample[rgb == (k == "RGB")]) for k in ("thermal", "RGB")]
+    cameras = [(f"{k} {len(i):,}", Plots.horizon[k], i) for k, i in cameras if len(i)]
+
+    chart.panel("Horizon lines", "   ·   ".join(k for k, _, _ in cameras), (8, 8, 784, 784))
     project = chart.axes((110, 136, 610, 570), (0, 1), (0, 1))
-    for i in np.linspace(0, n - 1, min(n, 500)).astype(int):
-        x = np.linspace(0, 1, 100)
+    x = np.linspace(0, 1, 100)
+    for i, camera in sorted((i, camera) for _, camera, index in cameras for i in index[:: max(len(sample) // 500, 1)]):
         y = left[i] + (right[i] - left[i]) * x
         inside = (y >= 0) & (y <= 1)
         if inside.sum() > 1:
-            chart.line(project(x[inside], y[inside])[[0, -1]], Plots.tint(color, 0.5 if n > 100 else 1))
+            chart.line(project(x[inside], y[inside])[[0, -1]], camera)
 
     limit = max(5, math.ceil(np.abs(np.degrees(np.arctan(slope))).max(initial=0)))
     for x0, y0, title, subtitle, values, lim in (
-        (808, 8, "Horizon height", "0 is the bottom edge", (left + right) / 2, (0, 1)),
-        (8, 808, "Horizon tilt", "Degrees", np.degrees(np.arctan(slope)), (-limit, limit)),
+        (808, 8, "Horizon height", "% of images, 0 is the bottom edge", (left + right) / 2, (0, 1)),
+        (8, 808, "Horizon tilt", "% of images, degrees", np.degrees(np.arctan(slope)), (-limit, limit)),
     ):
-        hist = np.histogram(values, bins=50, range=lim)[0]
+        hists = [np.histogram(values[index], bins=25, range=lim)[0] / len(index) * 100 for _, _, index in cameras]
+        top = max((hist.max() for hist in hists), default=1)
         chart.panel(title, subtitle, (x0, y0, 784, 784))
-        chart.axes((x0 + 102, y0 + 128, 610, 570), lim, (0, hist.max(initial=1)))
-        for i in hist.nonzero()[0]:
-            h = 570 * hist[i] / hist.max()
-            chart.rect(x0 + 102 + i * 12.2, y0 + 698 - h, 11.2, h, color)
+        chart.axes((x0 + 102, y0 + 128, 610, 570), lim, (0, top))
+        for j, (hist, (_, camera, _)) in enumerate(zip(hists, cameras)):
+            for i in hist.nonzero()[0]:
+                h = 570 * hist[i] / top
+                chart.rect(x0 + 102 + i * 24.4 + j * 11.2, y0 + 698 - h, 11.2, h, camera)
 
     shapes, counts = np.unique([lb["shape"][::-1] for lb in labels], axis=0, return_counts=True)
     order = counts.argsort()[::-1][:10]
@@ -951,13 +968,16 @@ def _top_conf_slice(conf, *arrays):
     return tuple(a[idx : idx + 1] for a in arrays)
 
 
-def horizon_tile(im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], boxes: np.ndarray | None = None):
+def horizon_tile(
+    im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], caption: str = "", boxes: np.ndarray | None = None
+):
     """Draw the label (white) and the prediction (red) of a horizon on an image, over the raw boxes behind it.
 
     Args:
         im (torch.Tensor): Image of shape (3, H, W), from 0 to 1.
         lines (np.ndarray): Heights of the label and the prediction at the left and right border, NaN if missing.
         size (tuple[int, int]): Height and width of the tile. The rest of the tile stays black.
+        caption (str): Text in the top left corner.
         boxes (np.ndarray, optional): Raw boxes of shape (N, 5) in xywhr format, the best one last.
 
     Returns:
@@ -981,7 +1001,10 @@ def horizon_tile(im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], box
     tile = np.zeros((*size, 3), np.uint8)
     y, x = (size[0] - im.shape[0]) // 2, (size[1] - im.shape[1]) // 2
     tile[y : y + im.shape[0], x : x + im.shape[1]] = im
-    return tile.transpose(2, 0, 1)
+    font_size = round(min(0.07 * size[1], 1.8 * size[1] / max(len(caption), 1)))  # the caption fits the tile
+    annotator = Annotator(np.ascontiguousarray(tile), font_size=font_size, pil=True, example=caption)
+    annotator.text((4, 4), caption, box_color=(0, 0, 0, 128))
+    return annotator.im.transpose(2, 0, 1)
 
 
 @threaded

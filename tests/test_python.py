@@ -1991,7 +1991,9 @@ def test_plot_horizon_labels(tmp_path):
     corners = np.array([[0.0, 0.4], [1.0, 0.5], [1.0, 0.6], [0.0, 0.5]], dtype=np.float32)
     for i, segments in enumerate(([corners], [])):
         (tmp_path / str(i)).mkdir()
-        plot_horizon_labels([{"shape": (512, 640), "segments": segments}], save_dir=tmp_path / str(i))
+        plot_horizon_labels(
+            [{"im_file": SOURCE, "shape": (512, 640), "segments": segments}], save_dir=tmp_path / str(i)
+        )
         assert (tmp_path / str(i) / "labels.jpg").exists()
 
 

@@ -859,7 +859,12 @@ def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None, total=None
         chart.text(493, 843, xlabel, 19)
         chart.text(99, 456, ylabel, 19, angle=90)
         for y, (_, color) in zip(ys, entries):
-            chart.line(project(x, y), Plots.tint(color, 0.65), 2)
+            points = project(x, y)
+            if color == Plots.horizon["RGB"]:  # dashed, to tell it from the aggregate
+                for dash in np.array_split(points, 60)[::2]:
+                    chart.line(dash, color, 3)
+            else:
+                chart.line(points, Plots.tint(color, 0.65 if total is None else 1), 2 if total is None else 3)
         chart.line(project(x, mean), top[1], 5)
         chart.legend([top, *entries], 892)
 
