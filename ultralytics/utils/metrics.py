@@ -1561,8 +1561,8 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
-        horizon (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height (Tilt50-95) of
-            every line were perfect, or None if horizon metrics are off.
+        horizon (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height (Tilt50-95)
+            of every line were perfect, or None if horizon metrics are off.
     """
 
     def __init__(
