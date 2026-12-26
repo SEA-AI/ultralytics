@@ -1571,8 +1571,8 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
-        horizon (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height (Tilt50-95)
-            of every line were perfect, or None if horizon metrics are off.
+        horizon_ap (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height
+            (Tilt50-95) of every line were perfect, or None if horizon metrics are off.
     """
 
     def __init__(
@@ -1586,7 +1586,7 @@ class OBBMetrics(DetMetrics):
             horizon (bool): Whether to report horizon metrics.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
+        self.horizon_ap = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
         if horizon:
             self._ap_fields = (("Horizon", "tp", "box"),)  # names end in (H)
             self.stats.update(tp_height=[], tp_tilt=[])
@@ -1594,24 +1594,24 @@ class OBBMetrics(DetMetrics):
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
         """Process OBB metrics, and those of the horizon if they are on, see `DetMetrics.process`."""
         stats = super().process(save_dir, plot, on_plot)
-        if self.horizon is not None and stats:
-            for name, key in zip(self.horizon, ("tp_height", "tp_tilt")):
+        if self.horizon_ap is not None and stats:
+            for name, key in zip(self.horizon_ap, ("tp_height", "tp_tilt")):
                 ap = ap_per_class(stats[key], stats["conf"], stats["pred_cls"], stats["target_cls"])[5]
-                self.horizon[name] = float(ap.mean()) if len(ap) else 0.0
+                self.horizon_ap[name] = float(ap.mean()) if len(ap) else 0.0
         return stats
 
     @property
     def keys(self) -> list[str]:
         """Return a list of keys for accessing specific metrics."""
-        return super().keys + [f"metrics/{k}(H)" for k in self.horizon or ()]
+        return super().keys + [f"metrics/{k}(H)" for k in self.horizon_ap or ()]
 
     def mean_results(self) -> list[float]:
         """Return mean precision, recall, mAP50, mAP50-95, and the horizon metrics if they are on."""
-        return super().mean_results() + list((self.horizon or {}).values())
+        return super().mean_results() + list((self.horizon_ap or {}).values())
 
     def class_result(self, i: int) -> tuple[float, ...]:
         """Return the box results of a class, and the horizon metrics of all classes if they are on."""
-        return super().class_result(i) + tuple((self.horizon or {}).values())
+        return super().class_result(i) + tuple((self.horizon_ap or {}).values())
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):

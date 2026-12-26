@@ -2051,7 +2051,7 @@ def test_clip_horizon_line():
         np.array([[-50, 0, 250, 26]], dtype=np.float32), corners, bbox_format="xyxy", normalized=False
     )
     instances.add_padding(0, -8)
-    instances.clip(200, 160, preserve_obb=True, line=True)
+    instances.clip(200, 160, preserve_obb=True, preserve_line=True)
     x, y, w, _, angle = xyxyxyxy2xywhr(instances.segments)[0]
     assert abs(y + (50 - x) * np.tan(angle) - 4) < 0.1 and abs(np.tan(angle) - 0.02) < 1e-3 and 195 < w < 205
 
