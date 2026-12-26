@@ -675,7 +675,7 @@ class HorizonOBB(nn.Module):
         size = 64 // self.stride
         u, v = weight * res, weight * res * x
         det = s0 * s2 - s1 * s1 + 1e-6 * s0 * s0
-        u, v = (F.pad(k.sum(1), (0, -k.shape[2] % size)).unflatten(1, (-1, size)).sum(2) for k in (u, v))
+        u, v = (F.pad(k.sum(1), (0, -k.shape[2] % size)).reshape(len(k), -1, size).sum(2) for k in (u, v))
         n = u.shape[1]
         dy = (s2[:, None] * u - s1[:, None] * v) / det[:, None]
         dr = (s0[:, None] * v - s1[:, None] * u) / det[:, None]
