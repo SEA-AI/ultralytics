@@ -1127,7 +1127,7 @@ def plot_images(
 
         # Plot true horizons on top
         if targets is not None:
-            for line in ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1)) + (x, y):
+            for line in (*ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1)), x, y):
                 visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
                 if visible:
                     cv2.line(annotator.im, *ends, (255, 255, 255), lw // 3, cv2.LINE_AA)
