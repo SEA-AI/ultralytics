@@ -161,6 +161,7 @@ class BaseDataset(Dataset):
         self.prefix = prefix
         self.fraction = get_split_fraction(fraction, "train")
         self.channels = channels
+        self.horizon = hyp.horizon  # clip oriented boxes as lines
         self.pre_crop = hyp.pre_crop if augment else 0.0  # probability of a full-resolution random crop
         self.scaleup = hyp.scaleup if augment else 1.0  # probability of enlarging an image smaller than imgsz
         self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
@@ -194,7 +195,12 @@ class BaseDataset(Dataset):
         self.batch_size = batch_size
         self.stride = stride
         self.pad = pad
-        if self.rect:
+        self.native = self.rect and not augment and hyp.val_native  # validate at native image size
+        if hyp.val_native and not augment and not self.rect:
+            LOGGER.warning(f"{prefix}'val_native' needs rect=True and is ignored, images are resized to imgsz={imgsz}")
+        if self.native:
+            self.set_native_batches()
+        elif self.rect:
             assert self.batch_size is not None
             self.set_rectangle()
 
@@ -514,6 +520,28 @@ class BaseDataset(Dataset):
         self.batch_shapes = np.ceil(np.array(shapes) * self.imgsz / self.stride + self.pad).astype(int) * self.stride
         self.batch = bi  # batch index of image
 
+    def set_native_batches(self) -> None:
+        """Group images that share a native shape, padded to the stride, into batches of at most batch_size images.
+
+        Larger images get smaller batches: a batch holds no more pixels than batch_size images of imgsz x imgsz, or else
+        a single image.
+        """
+        shapes = np.ceil(np.array([x["shape"] for x in self.labels]) / self.stride).astype(int) * self.stride
+        order = np.lexsort(shapes.T)
+        shapes = shapes[order]
+        self.im_files = [self.im_files[i] for i in order]
+        self.labels = [self.labels[i] for i in order]
+        pixels = self.batch_size * np.prod(np.broadcast_to(self.imgsz, 2))
+        self.batch, self.batch_shapes, self.native_batches = np.zeros(self.ni, dtype=int), [], []
+        starts = np.flatnonzero(np.r_[True, (shapes[1:] != shapes[:-1]).any(1)])
+        for start, end in zip(starts, np.r_[starts[1:], self.ni]):
+            n = int(np.clip(pixels // shapes[start].prod(), 1, self.batch_size))
+            for i in range(start, end, n):
+                batch = list(range(i, min(i + n, end)))
+                self.batch[batch] = len(self.batch_shapes)
+                self.batch_shapes.append(shapes[start])
+                self.native_batches.append(batch)
+
     def __getitem__(self, index: int) -> dict[str, Any]:
         """Return transformed label information for given index."""
         return self.transforms(self.get_image_and_label(index))
@@ -545,7 +573,7 @@ class BaseDataset(Dataset):
             label["ori_shape"] = label["resized_shape"] = image.shape[:2]
         else:
             label["img"], label["ori_shape"], label["resized_shape"] = (
-                self.load_image(index, resize=False) if crop or native else self.load_image(index)
+                self.load_image(index, resize=False) if crop or native or self.native else self.load_image(index)
             )
         label = self.update_labels_info(label)
         if crop:
@@ -582,7 +610,7 @@ class BaseDataset(Dataset):
         instances.convert_bbox("xyxy")
         instances.denormalize(w0, h0)
         instances.add_padding(-x, -y)
-        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False))
+        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False), line=self.horizon)
         label["cls"] = label["cls"][instances.remove_zero_area_boxes()]
         instances.normalize(w, h)
         instances.convert_bbox(fmt)

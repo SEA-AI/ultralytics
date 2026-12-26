@@ -250,6 +250,7 @@ CFG_FRACTION_KEYS = frozenset(
         "compression",
         "rain",
         "haze",
+        "horizon_cut",
         "pre_crop",
         "scaleup",
         "conf",
@@ -269,6 +270,7 @@ CFG_INT_KEYS = frozenset(
         "close_mosaic",
         "mask_ratio",
         "max_det",
+        "horizon_boxes",
         "vid_stride",
         "line_width",
         "nbs",
@@ -281,6 +283,7 @@ CFG_INT_MIN = {  # minimum valid values for integer arguments used as counts, di
     "patience": 0,  # 0 disables early stopping
     "nbs": 1,
     "max_det": 1,
+    "horizon_boxes": 1,
     "mask_ratio": 1,
     "vid_stride": 1,
     "seed": 0,
@@ -297,6 +300,7 @@ CFG_BOOL_KEYS = frozenset(
         "cos_lr",
         "overlap_mask",
         "val",
+        "val_native",
         "save_json",
         "dnn",
         "plots",
@@ -389,6 +393,8 @@ def get_cfg(
     if overrides:
         overrides = cfg2dict(overrides)
         check_dict_alignment(cfg, overrides)
+        if overrides.get("horizon"):  # horizon models are deployed with a black border
+            overrides = {"fill_value": 0, **overrides}
         cfg = {**cfg, **overrides}  # merge cfg and overrides dicts (prefer overrides)
 
     # Special handling for numeric project/name

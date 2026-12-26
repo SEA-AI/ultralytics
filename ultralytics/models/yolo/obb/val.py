@@ -8,10 +8,11 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics
+from ultralytics.utils.metrics import OBBMetrics, line_iou
 from ultralytics.utils.nms import nms_boxes
 
 
@@ -57,7 +58,8 @@ class OBBValidator(DetectionValidator):
         """
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
-        self.metrics = OBBMetrics(iouv=self.iouv)
+        self.ious = []  # Line IoU of each image in the batch
+        self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
         """Initialize evaluation metrics for YOLO obb validation.
@@ -68,7 +70,39 @@ class OBBValidator(DetectionValidator):
         super().init_metrics(model)
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
+        self.worst = []  # the 16 images with the lowest Line IoU
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
+
+    def preprocess(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """Preprocess a batch of images, and keep their input size and camera type for the horizon metrics."""
+        im = batch["img"]
+        self.input_shape = im.shape[2:]
+        if self.metrics.horizon is not None:  # thermal images have equal channels
+            self.camera = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
+        return super().preprocess(batch)
+
+    def get_desc(self) -> str:
+        """Return a formatted string summarizing class metrics of YOLO model."""
+        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon or ())
+
+    def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
+        """Return the correct prediction matrix, matched by Line IoU if horizon metrics are on."""
+        if self.metrics.horizon is None:
+            return super()._process_batch(preds, batch)
+        target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
+        ious = line_iou(target, pred, batch["ori_shape"])
+        batch["iou"] = ious[0]  # for the confusion matrix
+        self.ious.append(ious[0].max().item() if ious[0].numel() else float(not len(target)))  # 0 if missed
+        camera = float(self.camera[batch["im_file"]])  # 0 is thermal, 1 is RGB
+        tp = {
+            k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
+            for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
+        }
+        return {
+            **tp,
+            "pred_camera": np.full(len(preds["cls"]), camera),
+            "target_camera": np.full(len(batch["cls"]), camera),
+        }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
         """Postprocess OBB predictions.
@@ -79,10 +113,45 @@ class OBBValidator(DetectionValidator):
         Returns:
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
+        raw = preds[0] if isinstance(preds, (list, tuple)) else preds
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
+        if self.metrics.horizon is None:
+            return preds
+        raw = raw if self.end2end else raw.transpose(-1, -2)
+        preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
+        if self.args.horizon_boxes > 1:
+            for pred, x in zip(preds, raw):
+                conf = x[:, 4] if self.end2end else x[:, 4:-1].amax(1)
+                conf, i = conf.topk(min(self.args.horizon_boxes, len(conf)))
+                if len(pred["conf"]):
+                    pred["bboxes"] = ops.merge_horizons(x[i][:, [0, 1, 2, 3, -1]], conf, self.input_shape)[None]
         return preds
+
+    def update_metrics(self, preds: list[dict[str, torch.Tensor]], batch: dict[str, Any]) -> None:
+        """Update the metrics, and keep the images with the lowest Line IoU as squares of 640 pixels."""
+        self.ious = []
+        super().update_metrics(preds, batch)
+        h, w = self.input_shape
+        side = max(h, w)
+        for i, iou in enumerate(self.ious if self.args.plots else ()):
+            if len(self.worst) < 16 or iou < self.worst[-1][0]:
+                im = F.interpolate(F.pad(batch["img"][i : i + 1].float(), (0, side - w, 0, side - h)), 640)[0]
+                box = preds[i]["bboxes"]
+                pred = {**preds[i], "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
+                target = batch["bboxes"][batch["batch_idx"] == i] * box.new_tensor([w / side, h / side] * 2 + [1])
+                self.worst.append((iou, batch["im_file"][i], im, pred, target))
+                self.worst = sorted(self.worst, key=lambda x: x[0])[:16]
+
+    def finalize_metrics(self) -> None:
+        """Plot the images with the lowest Line IoU, and set the final values of the metrics."""
+        if self.worst:
+            _, files, ims, preds, targets = zip(*self.worst)
+            targets = torch.cat([F.pad(t, (1, 0), value=i) for i, t in enumerate(targets)])  # batch index first
+            batch = {"img": torch.stack(ims), "im_file": files, "targets": targets}
+            self.plot_predictions(batch, list(preds), "_worst")
+        super().finalize_metrics()
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Prepare each image's annotations for OBB validation, scaling rotated boxes to model input pixels.
@@ -120,6 +189,8 @@ class OBBValidator(DetectionValidator):
         keys = preds[0].keys()
         max_det = max_det or self.args.max_det
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
+        if "targets" in batch:
+            batched_preds["targets"] = batch["targets"]
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,

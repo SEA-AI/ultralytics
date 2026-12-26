@@ -2,6 +2,7 @@
 
 import contextlib
 import csv
+import math
 import os
 import platform
 import shutil
@@ -1919,6 +1920,113 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_line_iou():
+    """Line IoU, and its height and tilt parts, must match hand-computed values for any box length and direction."""
+    from ultralytics.utils.metrics import line_iou
+
+    target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
+    preds = torch.tensor(
+        [
+            [100.0, 256.0, 50.0, 5.0, np.pi],  # same line: short, reversed
+            [320.0, 256.0, 20.0, 640.0, np.pi / 2],  # same line: width and height swapped
+            [320.0, 261.12, 640.0, 20.0, 0.0],  # 1% of the image height lower: overlap 2%, union 4%
+            [320.0, 307.2, 640.0, 20.0, 0.0],  # 10% of the image height lower
+            [320.0, 256.0, 640.0, 20.0, np.pi / 4],  # 45 degrees of roll
+            [320.0, 256.0, 640.0, 20.0, np.pi - np.pi / 4],  # 45 degrees of roll the other way
+        ]
+    )
+    iou, height, tilt = line_iou(target, preds, (512, 640))
+    assert torch.allclose(iou[0, :4], torch.tensor([1.0, 1.0, 0.5, 0.0]), atol=1e-4)
+    assert iou[0, 4] == iou[0, 5] < 0.05
+    assert torch.allclose(height, torch.tensor([[1.0, 1.0, 0.5, 0.0, 1.0, 1.0]]), atol=1e-4)
+    assert torch.allclose(tilt[0, :4], torch.ones(4), atol=1e-4)
+    assert torch.equal(tilt[0, 4:], iou[0, 4:])
+
+
+def test_horizon_fill_value():
+    """Horizon runs must pad with black unless `fill_value` is set, and other runs must keep the default."""
+    from ultralytics.cfg import get_cfg
+
+    assert get_cfg(overrides={"task": "obb"}).fill_value == 114
+    assert get_cfg(overrides={"horizon": True}).fill_value == 0
+    assert get_cfg(overrides={"horizon": True, "fill_value": 114}).fill_value == 114
+    assert get_cfg({**vars(DEFAULT_CFG), "horizon": True}).fill_value == 114  # resumed runs keep their border
+
+
+def test_horizon_val():
+    """Horizon validation must score only the most confident box, by Line IoU, also for height and tilt alone."""
+    from ultralytics.models.yolo.obb import OBBValidator
+    from ultralytics.utils.metrics import ConfusionMatrix
+
+    validator = OBBValidator(args={"horizon": True})
+    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0)), "im_file": "a"}
+    validator.camera = {"a": False}  # thermal
+    label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
+    short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
+    low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
+    for pred, line, height in ((short, True, True), (low, False, False)):
+        batch = {"cls": torch.zeros(1), "bboxes": label, **shape}
+        tp = validator._process_batch({"cls": torch.zeros(1), "bboxes": pred}, batch)
+        assert [bool(tp[k].all()) for k in ("tp", "tp_height", "tp_tilt")] == [line, height, True]
+        matrix = ConfusionMatrix(names={0: "horizon"}, task="obb")
+        matrix.process_batch({"cls": torch.zeros(1), "bboxes": pred, "conf": torch.ones(1)}, batch)
+        assert matrix.matrix[0, 0] == line  # matched by Line IoU too
+    tp = validator._process_batch({"cls": torch.zeros(0), "bboxes": torch.zeros(0, 5)}, batch)  # missed
+    assert all(tp[k].shape == (0, 10) for k in ("tp", "tp_height", "tp_tilt"))
+
+    model = YOLO("yolo26p-horizon-obb.yaml")
+    results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
+    assert "metrics/mAP50-95(B)" in results[False].results_dict
+    assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
+    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
+    names = {f.name for f in metrics.save_dir.iterdir()}
+    assert {"HorizonPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
+    names, curves = metrics.camera_curves
+    assert len(metrics.curves_results[0][1]) == len(names) and names[0] == "all"  # and one curve per camera type
+    assert np.array_equal(curves[1][0], metrics.box.f1_curve[0])  # over all images, not the mean of the cameras
+
+
+@pytest.mark.parametrize("cameras,curves", [((0, 0), 1), ((1, 1), 1), ((0, 1), 3)])
+def test_horizon_curves(tmp_path, cameras, curves):
+    """Horizon curves must be split by camera type only if there are both thermal and RGB images."""
+    from ultralytics.utils.metrics import OBBMetrics
+
+    metrics = OBBMetrics({0: "horizon"}, horizon=True)
+    for camera in cameras:
+        tp, zero, camera = np.ones((1, 10), dtype=bool), np.zeros(1), np.array([camera])
+        stat = {"tp": tp, "tp_height": tp, "tp_tilt": tp, "conf": np.ones(1), "pred_cls": zero, "target_cls": zero}
+        stat.update(target_img=zero, im_name="a", pred_camera=camera, target_camera=camera)
+        metrics.update_stats(stat)
+    metrics.process(save_dir=tmp_path, plot=True)
+    assert [len(y) for _, y, *_ in metrics.curves_results] == [curves] * 4
+    assert (tmp_path / "HorizonPR_curve.svg").exists()
+
+
+def test_plot_horizon_labels(tmp_path):
+    """Horizon labels must be plotted as lines, also for a dataset without any."""
+    from ultralytics.utils.plotting import plot_labels
+
+    corners = np.array([[0.0, 0.4], [1.0, 0.5], [1.0, 0.6], [0.0, 0.5]], dtype=np.float32)
+    for n in (0, 1):
+        (tmp_path / str(n)).mkdir()
+        boxes, horizons = np.full((n, 4), 0.5), [{"shape": (512, 640), "segments": [corners] * n}]
+        plot_labels(boxes, np.zeros(n), {0: "horizon"}, tmp_path / str(n), horizons=horizons)
+        assert (tmp_path / str(n) / "labels.jpg").exists()
+
+
+def test_merge_horizons():
+    """Merged horizons must follow the boxes that agree, not the outlier, whatever their box position and long side."""
+    from ultralytics.utils.ops import merge_horizons
+
+    a, right = 0.1, math.pi / 2
+    y = [256 + (x - 320) * math.tan(a) for x in (100, 320, 600)]
+    line = [[100, y[0], 90, 5, a], [320, y[1], 5, 700, a - right], [600, y[2], 80, 5, a]]  # one line, three boxes
+    boxes, conf = torch.tensor([[320.0, 100.0, 640.0, 15.0, -0.3], *line]), torch.tensor([0.5, 0.6, 0.4, 0.4])
+    x, y, w, h, r = merge_horizons(boxes, conf, (512, 640)).tolist()
+    assert (x, h) == (320, 5) and w >= 640
+    assert abs(y - 256) < 0.5 and abs(r - a) < 0.002
+
+
 @pytest.mark.parametrize("pre_mosaic", [False, True])
 def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
     """Rain and haze must go on each color image before mosaic, and with `pre_mosaic` the Albumentations steps too."""
@@ -1944,6 +2052,41 @@ def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
         for step in (rain, haze):
             assert np.array_equal(step(dataset.get_image_and_label(i))["img"], images[name]) == (name == "gray")
         assert np.array_equal(dataset.load_image(i)[0], images[name])  # cached images must not change
+
+
+def test_val_native_model():
+    """Native validation must run end to end, with horizon metrics."""
+    results = YOLO("yolo26p-horizon-obb.yaml").val(
+        data="dota8.yaml", imgsz=32, horizon=True, val_native=True, plots=False
+    )
+    assert 0 <= results.results_dict["metrics/Tilt50-95(H)"] <= 1
+
+
+def test_val_native(tmp_path):
+    """Native validation must keep every image at its own size, padded to the stride, and cap the pixels per batch."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_dataloader, build_yolo_dataset
+
+    shapes = [(100, 160)] * 5 + [(256, 320)] * 2 + [(70, 90)]
+    for i, (h, w) in enumerate(shapes):
+        cv2.imwrite(str(tmp_path / f"{i}.png"), np.random.default_rng(i).integers(0, 255, (h, w, 3), dtype=np.uint8))
+        (tmp_path / f"{i}.txt").write_text("0 0.1 0.4 0.9 0.4 0.9 0.6 0.1 0.6\n")
+    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 160, "val_native": True})
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=4, data=data, mode="val", rect=True)
+    batches = list(build_dataloader(dataset, batch=4, workers=0, shuffle=False))
+    seen = 0
+    for b in batches:
+        n, _, h, w = b["img"].shape
+        assert n == 1 or n * h * w <= 4 * 160 * 160
+        for im, (h0, w0), f, box in zip(b["img"], b["ori_shape"], b["im_file"], b["bboxes"]):
+            assert (h, w) == (math.ceil(h0 / 32) * 32, math.ceil(w0 / 32) * 32)  # no extra border
+            top, left = round((h - h0) / 2 - 0.1), round((w - w0) / 2 - 0.1)
+            source = torch.from_numpy(cv2.imread(f)[..., ::-1].copy()).permute(2, 0, 1)
+            assert torch.equal(im[:, top : top + h0, left : left + w0], source)  # no pixel was resampled
+            assert torch.allclose(box[0] * w, torch.tensor(left + w0 / 2), atol=0.6)
+            seen += 1
+    assert seen == len(shapes) and len(batches) == 5  # 4 + 1, 1 + 1 (81,920 pixels each), 1
 
 
 def test_scaleup(tmp_path):
@@ -1980,6 +2123,42 @@ def test_haze_at_horizon():
     assert (hazy < 100)[sea > 200].all()
     instances.segments[..., 0] *= 0.05  # a crop can leave only a stub of the horizon, then the haze is even
     assert np.array_equal(Haze(horizon=True).haze(im, 0.9, instances), Haze().haze(im, 0.9, instances))
+
+
+def test_horizon_cut(tmp_path):
+    """The cut must move a tilted horizon close to the bottom edge, and its label with it."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    x, y = np.meshgrid(np.arange(200), np.arange(160))
+    im = np.where(y > 80 + 0.02 * x, 40, 200).astype(np.uint8)  # the sea is dark
+    cv2.imwrite(str(tmp_path / "a.png"), im)
+    box = np.array([[0, 78], [200, 82], [200, 86], [0, 82]]) / (200, 160)
+    (tmp_path / "a.txt").write_text("0 " + " ".join(f"{v:.6f}" for v in box.ravel()) + "\n")
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 200, "horizon": True, "horizon_cut": 1.0})
+    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=1, data=data, mode="train")
+    labels = dataset.transforms.transforms[0].transforms[0](dataset.get_image_and_label(0))  # the steps per image
+    h, w = labels["img"].shape[:2]
+    assert labels["resized_shape"] == (h, w) and w == 200
+    cy = labels["instances"].segments[0, :, 1].mean() * h
+    assert abs(cy - 82) < 0.5 and 0.88 < cy / h < 0.99
+    assert abs((labels["img"][:, 100, 0] > 120).sum() - cy) < 2  # the label is still on the line
+
+
+def test_clip_horizon_line():
+    """A horizon cut by the image edge must keep its line, although half of its box is outside."""
+    from ultralytics.utils.instance import Instances
+    from ultralytics.utils.ops import xyxyxyxy2xywhr
+
+    corners = np.array([[[-50, 0], [250, 6], [250, 26], [-50, 20]]], dtype=np.float32)  # y = 12 at x = 50, slope 0.02
+    instances = Instances(
+        np.array([[-50, 0, 250, 26]], dtype=np.float32), corners, bbox_format="xyxy", normalized=False
+    )
+    instances.add_padding(0, -8)
+    instances.clip(200, 160, preserve_obb=True, line=True)
+    x, y, w, _, angle = xyxyxyxy2xywhr(instances.segments)[0]
+    assert abs(y + (50 - x) * np.tan(angle) - 4) < 0.1 and abs(np.tan(angle) - 0.02) < 1e-3 and 195 < w < 205
 
 
 @pytest.mark.parametrize("augment", [False, True])

@@ -751,7 +751,7 @@ class Annotator:
 
 
 @TryExcept()
-def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path(""), on_plot=None):
+def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path(""), on_plot=None, horizons=None):
     """Plot training labels including class histograms and box statistics.
 
     Args:
@@ -761,6 +761,8 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
             when there are fewer than 30 classes present.
         save_dir (Path, optional): Directory to save the plot.
         on_plot (Callable, optional): Function to call after plot is saved.
+        horizons (list[dict[str, Any]], optional): Dataset labels with the image 'shape' and the normalized corners in
+            'segments', to plot horizon lines, heights and tilts instead of boxes.
     """
     fname = Path(save_dir) / "labels.jpg"
     LOGGER.info(f"Plotting labels to {fname}...")
@@ -784,23 +786,46 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
             chart.text(x, 653, Plots.shorten(names[i], (10, 7)), 19, "end", angle=60)
         elif j % stride == 0:
             chart.text(x, 662, i, 19)
-    chart.panel("Box shapes", f"Centered sample   ·   {min(len(cls), 500):,} of {len(cls):,}", (808, 8, 784, 784))
-    for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
-        chart.draw.rectangle(
-            (1200 - w, 452 - h, 1200 + w, 452 + h), outline=colors(i), width=1 if len(cls) > 100 else 2
-        )
-    for left, title, subtitle, (x, y) in (
-        (110, "Box centers", "Normalized x and y coordinates", (0, 1)),
-        (910, "Box sizes", "Normalized width and height", (2, 3)),
-    ):
-        chart.panel(title, subtitle, (left - 102, 808, 784, 784))
-        chart.axes((left, 936, 610, 610), (0, 1), (0, 1))
-        hist = np.histogram2d(*boxes[:1000000, [x, y]].T, bins=50, range=((0, 1), (0, 1)))[0]
-        peak = hist.max()
-        for i, j in zip(*hist.nonzero()):
-            chart.rect(
-                left + i * 12.2, 936 + (49 - j) * 12.2, 12.2, 12.2, Plots.tint(Plots.palette[0], hist[i, j] / peak)
+    if horizons is None:
+        chart.panel("Box shapes", f"Centered sample   ·   {min(len(cls), 500):,} of {len(cls):,}", (808, 8, 784, 784))
+        for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
+            chart.draw.rectangle(
+                (1200 - w, 452 - h, 1200 + w, 452 + h), outline=colors(i), width=1 if len(cls) > 100 else 2
             )
+        for left, title, subtitle, (x, y) in (
+            (110, "Box centers", "Normalized x and y coordinates", (0, 1)),
+            (910, "Box sizes", "Normalized width and height", (2, 3)),
+        ):
+            chart.panel(title, subtitle, (left - 102, 808, 784, 784))
+            chart.axes((left, 936, 610, 610), (0, 1), (0, 1))
+            hist = np.histogram2d(*boxes[:1000000, [x, y]].T, bins=50, range=((0, 1), (0, 1)))[0]
+            peak = hist.max()
+            for i, j in zip(*hist.nonzero()):
+                chart.rect(
+                    left + i * 12.2, 936 + (49 - j) * 12.2, 12.2, 12.2, Plots.tint(Plots.palette[0], hist[i, j] / peak)
+                )
+    else:
+        size = np.array([lb["shape"][::-1] for lb in horizons for _ in lb["segments"]]).reshape(-1, 1, 2)
+        corners = np.array([x for lb in horizons for x in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
+        ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
+        lines = (ends / size)[:: len(ends) // 1000 + 1] * 610 + (895, 147)  # at most 1,000, evenly spread
+        chart.panel("Horizon lines", f"As in the image   ·   {len(lines):,} of {len(ends):,}", (808, 8, 784, 784))
+        draw = _image_draw(chart.image, "RGBA")  # see-through lines, the color adds up where they overlap
+        for line in lines:
+            draw.line([tuple(p) for p in line], fill=(*colors(0), 30), width=2)
+        dx, dy = (ends[:, 1] - ends[:, 0]).T
+        tilt = np.degrees(np.arctan(dy / np.where(dx == 0, 1e-6, dx)))
+        limit = math.ceil(np.abs(tilt).max(initial=1))
+        for left, title, subtitle, values, lim in (
+            (110, "Horizon height", "Share of the image height, from the bottom edge", 1 - boxes[:, 1], (0, 1)),
+            (910, "Horizon tilt", "Degrees", tilt, (-limit, limit)),
+        ):
+            hist = np.histogram(values, bins=50, range=lim)[0]
+            peak = hist.max(initial=1)
+            chart.panel(title, subtitle, (left - 102, 808, 784, 784))
+            chart.axes((left, 936, 610, 610), lim, (0, peak))
+            for i, h in enumerate(hist * 610 / peak):
+                chart.rect(left + i * 12.2, 1546 - h, 12.2, h, colors(0))
     chart.image.save(fname, quality=92)
     if on_plot:
         on_plot(fname)
@@ -949,7 +974,18 @@ def plot_images(
     """
     images = np.zeros((0, 3, 640, 640), dtype=np.float32) if images is None else images
     labels = labels.copy()
-    for k in ("cls", "bboxes", "conf", "masks", "keypoints", "batch_idx", "images", "semantic_mask", "depth"):
+    for k in (
+        "cls",
+        "bboxes",
+        "conf",
+        "masks",
+        "keypoints",
+        "batch_idx",
+        "images",
+        "semantic_mask",
+        "depth",
+        "targets",
+    ):
         if k not in labels:
             continue
         if k == "cls" and labels[k].ndim == 2:
@@ -966,6 +1002,9 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
+    targets = labels.get("targets")  # true horizons as rows of batch index and normalized xywhr
+    if horizon and confs is None:
+        class_colors = ["#ffffff"]
     custom = colors.parse(class_colors)  # parsed once per mosaic
 
     images = images[:max_subplots]  # convert only the plotted images
@@ -1003,7 +1042,8 @@ def plot_images(
     # Annotate
     fs = int((h + w) * ns * 0.01)  # font size
     fs = max(fs, 18)  # ensure that the font size is large enough to be easily readable.
-    annotator = Annotator(mosaic, line_width=round(fs / 10), font_size=fs, pil=True, example=str(names))
+    lw = round(fs / 10) * (1 if targets is None else 3)  # true horizons are a third as wide, so that both show
+    annotator = Annotator(mosaic, line_width=lw, font_size=fs, pil=True, example=str(names))
     for i in range(bs):
         x, y = int(w * (i // ns)), int(h * (i % ns))  # block origin
         annotator.rectangle([x, y, x + w, y + h], None, (255, 255, 255), width=2)  # borders
@@ -1029,7 +1069,8 @@ def plot_images(
                 if horizon and is_obb:
                     boxes, classes, conf = _top_conf_slice(conf, boxes, classes, conf)
                 boxes_xyxy = ops.xywhr2xyxyxyxy(boxes) if is_obb else ops.xywh2xyxy(boxes)
-                horizon_lines = ops.xywhr2line(boxes) if horizon and is_obb else None
+                # Horizons are lengthened to run from edge to edge of the tile
+                horizon_lines = ops.xywhr2line(boxes * (1, 1, 99, 99, 1)) if horizon and is_obb else None
                 for j, box in enumerate(boxes_xyxy.astype(np.int64).tolist()):
                     c = classes[j]
                     color = colors(c, True, custom)
@@ -1038,7 +1079,14 @@ def plot_images(
                         conf_text = f" {conf[j]:.1f}" if conf is not None and show_conf else ""
                         label = f"{c}{conf_text}" if show_labels else conf_text.strip()
                         if horizon_lines is not None:
-                            annotator.horizon(horizon_lines[j].astype(np.int64).tolist(), box, label, color)
+                            ends = horizon_lines[j].astype(np.int64).tolist()
+                            visible, (x1, y1), (x2, y2) = cv2.clipLine((x, y, w, h), *ends)
+                            if visible:  # the label goes below the lower end, where it can't cover the line
+                                cv2.line(annotator.im, (x1, y1), (x2, y2), color, annotator.lw)
+                                patch = _label_patch(annotator.font, label, color, annotator.get_txt_color(color, None))
+                                ph, pw = patch.shape[:2]
+                                left = np.clip(x1 if y1 > y2 else x2 - pw, x, x + w - pw)
+                                annotator._draw(left, min(max(y1, y2) + lw, y + h - ph), patch)
                         else:
                             annotator.box_label(box, label, color=color)
 
@@ -1076,6 +1124,13 @@ def plot_images(
                 lut = np.array([(0, 0, 0)] + [colors(c, True, custom) for c in classes], np.uint8)
                 patch = annotator.im[y : y + h, x : x + w]
                 cv2.copyTo(cv2.addWeighted(patch, 0.4, lut.take(index, 0), 0.6, 0), (index > 0).view(np.uint8), patch)
+
+        # Plot true horizons on top
+        if targets is not None:
+            for line in (*ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1)), x, y):
+                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
+                if visible:
+                    cv2.line(annotator.im, *ends, (255, 255, 255), lw // 3, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):
