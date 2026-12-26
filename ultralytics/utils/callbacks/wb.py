@@ -54,6 +54,7 @@ def _plot_curve(
     x_title="Recall",
     y_title="Precision",
     num_x=100,
+    mean=True,
 ):
     """Log a metric curve visualization.
 
@@ -69,6 +70,7 @@ def _plot_curve(
         x_title (str, optional): Label for the x-axis.
         y_title (str, optional): Label for the y-axis.
         num_x (int, optional): Number of interpolated data points for visualization.
+        mean (bool, optional): Whether to add the mean curve.
 
     Notes:
         The function leverages the '_custom_table' function to generate the actual visualization.
@@ -77,8 +79,8 @@ def _plot_curve(
     x_new = np.linspace(x[0], x[-1], num_x).round(5)
 
     # Create arrays for logging
-    x_log = x_new.tolist()
-    y_log = np.interp(x_new, x, np.mean(y, axis=0)).round(3).tolist()
+    x_log = x_new.tolist() if mean else []
+    y_log = np.interp(x_new, x, np.mean(y, axis=0)).round(3).tolist() if mean else []
 
     classes = ["mean"] * len(x_log)
     for i, yi in enumerate(y):
@@ -174,15 +176,20 @@ def on_train_end(trainer):
     # Curve rows exist only for classes with val labels, in ap_class_index order
     metrics = trainer.validator.metrics
     if trainer.args.plots and metrics.curves and len(metrics.ap_class_index):
+        names = [metrics.names[c] for c in metrics.ap_class_index]
+        cameras = getattr(metrics, "camera_curves", None)
+        if cameras:  # the curve of all images, not the mean of the cameras
+            names = cameras[0]
         for curve_name, (x, y, x_title, y_title) in zip(metrics.curves, metrics.curves_results):
             _plot_curve(
                 x,
                 y,
-                names=[metrics.names[c] for c in metrics.ap_class_index],
+                names=names,
                 id=f"curves/{curve_name}",
                 title=curve_name,
                 x_title=x_title,
                 y_title=y_title,
+                mean=not cameras,
             )
     wb.run.log({"epoch": trainer.epoch + 1}, commit=True)
 

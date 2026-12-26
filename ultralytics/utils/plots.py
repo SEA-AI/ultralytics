@@ -52,11 +52,11 @@ def _font_name(text: str) -> str:
     return FONT if text.isascii() or re.fullmatch(r"[\x00-\u024f–δ]*", text) else FONT_UNICODE
 
 
-def _image_draw(image: Image.Image):
+def _image_draw(image: Image.Image, mode: str | None = None):
     """Load Pillow's drawing and font support only when rendering raster output."""
     from PIL import ImageDraw
 
-    return ImageDraw.Draw(image)
+    return ImageDraw.Draw(image, mode)
 
 
 @lru_cache(maxsize=8)
@@ -130,6 +130,7 @@ class Plots:
         "#1d4ed8",
         "#a16207",
     ]
+    horizon = {"all": "#0b1731", "thermal": "#7b9194", "RGB": "#06404c"}  # curves
     ink, muted, grid = "#171717", "#666666", "#eaeaea"
 
     @staticmethod
