@@ -813,7 +813,8 @@ def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot
     At most 2,000 labels are drawn, because their images are read to tell thermal from RGB.
 
     Args:
-        labels (list[dict[str, Any]]): Dataset labels with the 'im_file', the image 'shape' and the normalized corners in 'segments'.
+        labels (list[dict[str, Any]]): Dataset labels with the 'im_file', the image 'shape' and the normalized corners
+            in 'segments'.
         save_dir (Path, optional): Directory to save the plot.
         on_plot (Callable, optional): Function to call after plot is saved.
     """
