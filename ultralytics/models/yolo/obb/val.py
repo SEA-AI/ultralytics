@@ -113,12 +113,20 @@ class OBBValidator(DetectionValidator):
         Returns:
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
+        raw = preds[0] if isinstance(preds, (list, tuple)) else preds
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
         if self.metrics.horizon is None:
             return preds
+        raw = raw if self.end2end else raw.transpose(-1, -2)
         preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
+        if self.args.horizon_boxes > 1:
+            for pred, x in zip(preds, raw):
+                conf = x[:, 4] if self.end2end else x[:, 4:-1].amax(1)
+                conf, i = conf.topk(min(self.args.horizon_boxes, len(conf)))
+                if len(pred["conf"]):
+                    pred["bboxes"] = ops.merge_horizons(x[i][:, [0, 1, 2, 3, -1]], conf, self.input_shape)[None]
         return preds
 
     def update_metrics(self, preds: list[dict[str, torch.Tensor]], batch: dict[str, Any]) -> None:

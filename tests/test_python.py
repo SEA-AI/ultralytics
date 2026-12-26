@@ -2,6 +2,7 @@
 
 import contextlib
 import csv
+import math
 import os
 import platform
 import shutil
@@ -1977,7 +1978,7 @@ def test_horizon_val():
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/mAP50-95(B)" in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
-    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, conf=0.0, single_cls=True)
+    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
     names = {f.name for f in metrics.save_dir.iterdir()}
     assert {"HorizonPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
     names, curves = metrics.camera_curves
@@ -2011,6 +2012,19 @@ def test_plot_horizon_labels(tmp_path):
         boxes, horizons = np.full((n, 4), 0.5), [{"shape": (512, 640), "segments": [corners] * n}]
         plot_labels(boxes, np.zeros(n), {0: "horizon"}, tmp_path / str(n), horizons=horizons)
         assert (tmp_path / str(n) / "labels.jpg").exists()
+
+
+def test_merge_horizons():
+    """Merged horizons must follow the boxes that agree, not the outlier, whatever their box position and long side."""
+    from ultralytics.utils.ops import merge_horizons
+
+    a, right = 0.1, math.pi / 2
+    y = [256 + (x - 320) * math.tan(a) for x in (100, 320, 600)]
+    line = [[100, y[0], 90, 5, a], [320, y[1], 5, 700, a - right], [600, y[2], 80, 5, a]]  # one line, three boxes
+    boxes, conf = torch.tensor([[320.0, 100.0, 640.0, 15.0, -0.3], *line]), torch.tensor([0.5, 0.6, 0.4, 0.4])
+    x, y, w, h, r = merge_horizons(boxes, conf, (512, 640)).tolist()
+    assert (x, h) == (320, 5) and w >= 640
+    assert abs(y - 256) < 0.5 and abs(r - a) < 0.002
 
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])
