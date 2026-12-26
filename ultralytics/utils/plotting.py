@@ -971,7 +971,9 @@ def _top_conf_slice(conf, *arrays):
 def horizon_tile(
     im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], caption: str = "", boxes: np.ndarray | None = None
 ):
-    """Draw the label and the prediction of a horizon on an image, over the raw boxes behind it.
+    """Draw a horizon on an image: the raw boxes, the prediction over them, and the label on top.
+
+    The label is about half as wide as the prediction, so that both show where they agree.
 
     Args:
         im (torch.Tensor): Image of shape (3, H, W), from 0 to 1.
@@ -990,14 +992,21 @@ def horizon_tile(
     font_size = round(min(0.07 * size[1], 1.8 * size[1] / max(len(caption), 1)))  # the caption fits the tile
     annotator = Annotator(np.ascontiguousarray(im), font_size=font_size, pil=True, example=caption)
     label, pred, raw = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction", "raw"))
+    lw = annotator.lw
+
+    def stroke(line, color, width):
+        """Draw a line between the left and right border, if there is one."""
+        if np.isfinite(line).all():
+            left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
+            annotator.lw = width
+            annotator.line_label(((0, left), (im.shape[1], right)), color=color)
+
     if boxes is not None:
         for i, box in enumerate((ops.xywhr2xyxyxyxy(boxes) * scale).round().astype(np.int32), 1):
             color, width = (pred, 2) if i == len(boxes) else (raw, 1)
             cv2.polylines(annotator.im, [box], True, color, width, cv2.LINE_AA)
-    for line, color in zip(lines, (label, pred)):
-        if np.isfinite(line).all():
-            left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
-            annotator.line_label(((0, left), (im.shape[1], right)), color=color)
+    stroke(lines[1], pred, 2 * lw + 1)
+    stroke(lines[0], label, lw)
     tile = np.zeros((*size, 3), np.uint8)
     y, x = (size[0] - im.shape[0]) // 2, (size[1] - im.shape[1]) // 2
     tile[y : y + im.shape[0], x : x + im.shape[1]] = annotator.im

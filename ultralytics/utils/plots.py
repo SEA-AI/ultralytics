@@ -133,7 +133,7 @@ class Plots:
     horizon = {  # colors of horizon plots
         "prediction": "#042aff",
         "raw": "#9dabff",
-        "label": "#cb0d00",
+        "label": "#ffffff",
         "all": "#0b1731",
         "thermal": "#7b9194",
         "RGB": "#06404c",
