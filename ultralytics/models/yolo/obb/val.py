@@ -11,8 +11,9 @@ import torch
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics, line_iou
+from ultralytics.utils.metrics import OBBMetrics, line_height, line_iou
 from ultralytics.utils.nms import nms_boxes
+from ultralytics.utils.plotting import horizon_tile
 
 
 class OBBValidator(DetectionValidator):
@@ -68,11 +69,15 @@ class OBBValidator(DetectionValidator):
         super().init_metrics(model)
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
+        self.worst = []  # tiles of the images with the largest horizon errors
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
 
     def preprocess(self, batch: dict[str, Any]) -> dict[str, Any]:
-        """Preprocess a batch of images, and keep their input size for `postprocess`."""
-        self.input_shape = batch["img"].shape[2:]
+        """Preprocess a batch of images, and keep their input size and camera type for the horizon metrics."""
+        im = batch["img"]
+        self.input_shape = im.shape[2:]
+        if self.metrics.horizon is not None:  # thermal images have equal channels
+            self.camera = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
         return super().preprocess(batch)
 
     def get_desc(self) -> str:
@@ -86,9 +91,15 @@ class OBBValidator(DetectionValidator):
         target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
         ious = line_iou(target, pred, batch["ori_shape"])
         batch["iou"] = ious[0]  # for the confusion matrix
-        return {
+        camera = float(self.camera[batch["im_file"]])  # 0 is thermal, 1 is RGB
+        tp = {
             k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
             for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
+        }
+        return {
+            **tp,
+            "pred_camera": np.full(len(preds["cls"]), camera),
+            "target_camera": np.full(len(batch["cls"]), camera),
         }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
@@ -106,14 +117,62 @@ class OBBValidator(DetectionValidator):
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
         if self.metrics.horizon is None:
             return preds
+        self.raw = raw if self.end2end else raw.transpose(-1, -2)
         preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
         if self.args.horizon_boxes > 1:
-            for pred, x in zip(preds, raw if self.end2end else raw.transpose(-1, -2)):
+            for pred, x in zip(preds, self.raw):
                 conf = x[:, 4] if self.end2end else x[:, 4:-1].amax(1)
                 conf, i = conf.topk(min(self.args.horizon_boxes, len(conf)))
                 if len(pred["conf"]):
                     pred["bboxes"] = ops.merge_horizons(x[i][:, [0, 1, 2, 3, -1]], conf, self.input_shape)[None]
         return preds
+
+    def update_metrics(self, preds: list[dict[str, torch.Tensor]], batch: dict[str, Any]) -> None:
+        """Update the metrics, and keep the lines of the batch and the images with the largest errors for the plots."""
+        super().update_metrics(preds, batch)
+        if self.metrics.horizon is None or not self.args.plots:
+            return
+        h, w = self.input_shape
+        borders = torch.tensor([0.0, w], device=self.device)
+        self.lines = np.full((len(preds), 2, 2), np.nan)  # label and prediction at the left and right border
+        self.conf = np.array([float(pred["conf"][0]) if len(pred["conf"]) else 0.0 for pred in preds])
+        target = line_height(batch["bboxes"] * batch["bboxes"].new_tensor((w, h, w, h, 1)), borders)
+        self.lines[batch["batch_idx"].int().cpu().numpy(), 0] = target.cpu().numpy()
+        found = [i for i, pred in enumerate(preds) if len(pred["bboxes"])]
+        if found:
+            boxes = torch.cat([preds[i]["bboxes"] for i in found]).float()
+            self.lines[found, 1] = line_height(boxes, borders).cpu().numpy()
+        x = np.linspace(0, 1, 65)
+        left, right = (self.lines[:, 1] - self.lines[:, 0]).T[..., None]
+        self.error = np.abs(left * (1 - x) + right * x).mean(1)  # in pixels
+        self.error[np.isnan(self.lines[:, 1, 0])] = np.inf  # no prediction
+        self.error[np.isnan(self.lines[:, 0, 0])] = 0  # no label
+        for i in np.argsort(-self.error)[:16]:
+            error = self.error[i] / h
+            if len(self.worst) == 16 and error <= self.worst[-1][0]:
+                break
+            self.worst = sorted([*self.worst, (error, self.horizon_tiles(batch, i))], key=lambda t: -t[0])[:16]
+
+    def horizon_tiles(self, batch: dict[str, Any], i: int, size: tuple[int, int] = (640, 640)) -> tuple:
+        """Return image i with its label and prediction, the same with the raw boxes, and its caption."""
+        x = self.raw[i]
+        boxes = x[x[:, 4].argsort(descending=True)[:16].flip(0)][:, [0, 1, 2, 3, -1]].float().cpu().numpy()
+        tiles = (horizon_tile(batch["img"][i], self.lines[i], size, b) for b in (None, boxes))
+        return (*tiles, f"{self.error[i]:.0f} px  {self.conf[i]:.2f}  {Path(batch['im_file'][i]).stem[-8:]}")
+
+    def plot_tiles(self, tiles: list[tuple], name: str) -> None:
+        """Plot the tiles of `horizon_tiles` as a grid with the predictions and a grid with the raw output."""
+        pred, raw, captions = zip(*tiles)
+        for kind, images in (("pred", pred), ("raw", raw)):
+            self._plot_images(
+                labels={}, images=np.stack(images), paths=captions, fname=self.save_dir / f"{name}_{kind}.jpg"
+            )
+
+    def finalize_metrics(self) -> None:
+        """Plot the images with the largest horizon errors, and set the final values of the metrics."""
+        if self.worst:
+            self.plot_tiles([tiles for _, tiles in self.worst], "val_worst")
+        super().finalize_metrics()
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Prepare each image's annotations for OBB validation, scaling rotated boxes to model input pixels.
@@ -145,6 +204,11 @@ class OBBValidator(DetectionValidator):
             >>> validator.plot_predictions(batch, preds, 0)
         """
         if not preds:
+            return
+        if self.metrics.horizon is not None:
+            n = min(len(preds), 16)
+            tiles = [self.horizon_tiles(batch, i, self.input_shape) for i in range(n)]
+            self.plot_tiles(tiles, f"val_batch{ni}")
             return
         for i, pred in enumerate(preds):
             pred["batch_idx"] = torch.ones_like(pred["conf"]) * i

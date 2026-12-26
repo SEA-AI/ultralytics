@@ -1959,7 +1959,8 @@ def test_horizon_val():
     from ultralytics.utils.metrics import ConfusionMatrix
 
     validator = OBBValidator(args={"horizon": True})
-    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0))}
+    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0)), "im_file": "a"}
+    validator.camera = {"a": False}  # thermal
     label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
     short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
     low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
@@ -1971,13 +1972,16 @@ def test_horizon_val():
         matrix.process_batch({"cls": torch.zeros(1), "bboxes": pred, "conf": torch.ones(1)}, batch)
         assert matrix.matrix[0, 0] == line  # matched by Line IoU too
     tp = validator._process_batch({"cls": torch.zeros(0), "bboxes": torch.zeros(0, 5)}, batch)  # missed
-    assert all(v.shape == (0, 10) for v in tp.values())
+    assert all(tp[k].shape == (0, 10) for k in ("tp", "tp_height", "tp_tilt"))
 
     model = YOLO("yolo26p-horizon-obb.yaml")
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/Height50-95(B)" not in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(B)"] == results[True].fitness
-    model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, plots=False)
+    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, conf=0.0, single_cls=True)
+    names = {f.name for f in metrics.save_dir.iterdir()}
+    assert {"BoxPR_curve.svg", "val_batch0_pred.jpg", "val_batch0_raw.jpg", "val_worst_pred.jpg"} <= names
+    assert len(metrics.curves_results[0][1]) == len(metrics.camera_curves[0])  # one curve per camera type
 
 
 def test_plot_horizon_labels(tmp_path):

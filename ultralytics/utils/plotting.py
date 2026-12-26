@@ -14,7 +14,7 @@ from typing import Any
 import cv2
 import numpy as np
 import torch
-from PIL import Image
+from PIL import Image, ImageColor
 
 from ultralytics.utils import IS_JUPYTER, LOGGER, TryExcept, ops, threaded
 from ultralytics.utils.checks import FONT, is_ascii
@@ -816,7 +816,7 @@ def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot
     """
     fname = Path(save_dir) / "labels.jpg"
     LOGGER.info(f"Plotting labels to {fname}...")
-    chart, color = Plots(1600, 1600), Plots.palette[0]
+    chart, color = Plots(1600, 1600), Plots.horizon["all"]
     size = np.array([lb["shape"][::-1] for lb in labels for _ in lb["segments"]], dtype=np.float32).reshape(-1, 1, 2)
     corners = np.array([s for lb in labels for s in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
     ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
@@ -827,7 +827,7 @@ def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot
     right = left - slope * width / height
     n = len(ends)
 
-    chart.panel("Horizon lines", f"Height from the bottom edge   ·   {min(n, 500):,} of {n:,}", (8, 8, 784, 784))
+    chart.panel("Horizon lines", f"{min(n, 500):,} of {n:,}", (8, 8, 784, 784))
     project = chart.axes((110, 136, 610, 570), (0, 1), (0, 1))
     for i in np.linspace(0, n - 1, min(n, 500)).astype(int):
         x = np.linspace(0, 1, 100)
@@ -838,8 +838,8 @@ def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot
 
     limit = max(5, math.ceil(np.abs(np.degrees(np.arctan(slope))).max(initial=0)))
     for x0, y0, title, subtitle, values, lim in (
-        (808, 8, "Horizon height", "In the image center, 0 is the bottom edge", (left + right) / 2, (0, 1)),
-        (8, 808, "Horizon tilt", "Degrees, positive is clockwise", np.degrees(np.arctan(slope)), (-limit, limit)),
+        (808, 8, "Horizon height", "0 is the bottom edge", (left + right) / 2, (0, 1)),
+        (8, 808, "Horizon tilt", "Degrees", np.degrees(np.arctan(slope)), (-limit, limit)),
     ):
         hist = np.histogram(values, bins=50, range=lim)[0]
         chart.panel(title, subtitle, (x0, y0, 784, 784))
@@ -951,6 +951,39 @@ def _top_conf_slice(conf, *arrays):
     return tuple(a[idx : idx + 1] for a in arrays)
 
 
+def horizon_tile(im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], boxes: np.ndarray | None = None):
+    """Draw the label (white) and the prediction (red) of a horizon on an image, over the raw boxes behind it.
+
+    Args:
+        im (torch.Tensor): Image of shape (3, H, W), from 0 to 1.
+        lines (np.ndarray): Heights of the label and the prediction at the left and right border, NaN if missing.
+        size (tuple[int, int]): Height and width of the tile. The rest of the tile stays black.
+        boxes (np.ndarray, optional): Raw boxes of shape (N, 5) in xywhr format, the best one last.
+
+    Returns:
+        (np.ndarray): RGB tile of shape (3, height, width).
+    """
+    h, w = im.shape[1:]
+    scale = min(size[0] / h, size[1] / w)
+    im = (im.permute(1, 2, 0).float() * 255).byte().cpu().numpy()
+    im = cv2.resize(im, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
+    white, red = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction"))
+    lw = max(round(max(size) / 200), 1)
+    if boxes is not None:
+        for i, box in enumerate(ops.xywhr2xyxyxyxy(boxes) * scale, 1):
+            cv2.polylines(im, [box.round().astype(np.int32)], True, red if i == len(boxes) else white, lw // 2 or 1)
+    for line, color in zip(lines, (white, red)):
+        if np.isfinite(line).all():
+            left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
+            ends = (0, left), (im.shape[1], right)
+            cv2.line(im, *ends, (0, 0, 0), lw + 2, cv2.LINE_AA)
+            cv2.line(im, *ends, color, lw, cv2.LINE_AA)
+    tile = np.zeros((*size, 3), np.uint8)
+    y, x = (size[0] - im.shape[0]) // 2, (size[1] - im.shape[1]) // 2
+    tile[y : y + im.shape[0], x : x + im.shape[1]] = im
+    return tile.transpose(2, 0, 1)
+
+
 @threaded
 def plot_images(
     labels: dict[str, Any],
@@ -1021,6 +1054,8 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
+    if horizon and not class_colors:  # white labels, red predictions
+        class_colors = [Plots.horizon["label" if confs is None else "prediction"]]
     custom = colors.parse(class_colors)  # parsed once per mosaic
 
     images = images[:max_subplots]  # convert only the plotted images

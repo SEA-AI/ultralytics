@@ -347,6 +347,20 @@ def probiou(
     return iou
 
 
+def line_height(obb: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """Return the heights of the long axes of oriented boxes at the columns x.
+
+    Args:
+        obb (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
+        x (torch.Tensor): Columns of shape (C,), in pixels.
+
+    Returns:
+        (torch.Tensor): Heights of shape (N, C), in pixels.
+    """
+    r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
+    return obb[:, 1:2] + (x - obb[:, :1]) * r.tan()[:, None]
+
+
 def line_iou(
     obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int], thickness: float = 0.03
 ) -> tuple[torch.Tensor, ...]:
@@ -372,16 +386,11 @@ def line_iou(
     h, w = shape
     cols = torch.linspace(0, w, 65, device=obb1.device)  # index 32 is the center column
 
-    def line(obb):
-        """Return the height of the line at each column, as a fraction of the image height."""
-        r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
-        return (obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None]) / h
-
     def iou(dist):
         """Return the IoU of two bands at these distances, averaged over the columns."""
         return ((thickness - dist.abs()).clamp(min=0) / (thickness + dist.abs())).mean(-1)
 
-    dist = line(obb1)[:, None] - line(obb2)[None]
+    dist = (line_height(obb1, cols)[:, None] - line_height(obb2, cols)[None]) / h
     center = dist[..., 32:33]
     return iou(dist), iou(center), iou(dist - center)
 
@@ -821,13 +830,16 @@ def plot_mc_curve(
     _plot_curve(px, py, names, xlabel, ylabel, save_dir, on_plot)
 
 
-def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None):
-    """Plot individual validation curves beneath the highlighted aggregate."""
+def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None, total=None):
+    """Plot individual validation curves beneath the highlighted aggregate, by default their average.
+
+    A horizon aggregate is given as `total`, its curve and mAP50.
+    """
     ys = np.asarray(ys)
-    mean = ys.mean(0)
+    mean = ys.mean(0) if total is None else total[0]
     if ap is not None:
         title, kind = "Precision–recall curve", "pr_curve"
-        label = f"{ap[:, 0].mean():.1%} mAP50"
+        label = f"{ap[:, 0].mean() if total is None else total[1]:.1%} mAP50"
     else:
         mean = smooth(mean, 0.1)
         title, kind = f"{ylabel} vs. {xlabel.lower()}", f"{ylabel.lower()}_curve"
@@ -836,8 +848,10 @@ def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None):
     if len(ys) <= len(Plots.palette):
         for i in range(len(ys)):
             name = names[i] if names and len(names) == len(ys) else str(i)
-            entries.append((f"{name} {ap[i, 0]:.3f}" if ap is not None else name, Plots.palette[i]))
-    summary = f"{label}   ·   {len(ys):,} class{'es' if len(ys) != 1 else ''}"
+            color = Plots.palette[i] if total is None else Plots.horizon[name]
+            entries.append((f"{name} {ap[i, 0]:.3f}" if ap is not None else name, color))
+    summary = label if total else f"{label}   ·   {len(ys):,} class{'es' if len(ys) != 1 else ''}"
+    top = ("Average", Plots.models[0]) if total is None else ("all", Plots.horizon["all"])
 
     def draw(chart):
         chart.panel(title, summary)
@@ -846,8 +860,8 @@ def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None):
         chart.text(99, 456, ylabel, 19, angle=90)
         for y, (_, color) in zip(ys, entries):
             chart.line(project(x, y), Plots.tint(color, 0.65), 2)
-        chart.line(project(x, mean), Plots.models[0], 5)
-        chart.legend([("Average", Plots.models[0]), *entries], 892)
+        chart.line(project(x, mean), top[1], 5)
+        chart.legend([top, *entries], 892)
 
     Plots.save(file, 956, 956, draw, on_plot)
     if on_plot:
@@ -1579,16 +1593,41 @@ class OBBMetrics(DetMetrics):
         DetMetrics.__init__(self, names, iouv)
         self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
         if horizon:
-            self.stats.update(tp_height=[], tp_tilt=[])
+            self.stats.update(tp_height=[], tp_tilt=[], pred_camera=[], target_camera=[])
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
         """Process OBB metrics, and those of the horizon if they are on, see `DetMetrics.process`."""
-        stats = super().process(save_dir, plot, on_plot)
+        stats = super().process(save_dir, plot and self.horizon is None, on_plot)
         if self.horizon is not None and stats:
             for name, key in zip(self.horizon, ("tp_height", "tp_tilt")):
                 ap = ap_per_class(stats[key], stats["conf"], stats["pred_cls"], stats["target_cls"])[5]
                 self.horizon[name] = float(ap.mean()) if len(ap) else 0.0
+            if plot and len(self.box.all_ap):
+                self.plot_cameras(stats, save_dir, on_plot)
         return stats
+
+    def plot_cameras(self, stats: dict[str, np.ndarray], save_dir: Path, on_plot=None) -> None:
+        """Plot the standard curves of all images with one more curve for thermal and one for RGB images."""
+        results = ap_per_class(stats["tp"], stats["conf"], stats["pred_camera"], stats["target_camera"])
+        ap, cameras, p, r, f1, x, pr = results[5:]
+        names = [("thermal", "RGB")[i] for i in cameras]
+        self.camera_curves = names, (pr, f1, p, r)
+        for ys, total, file, xlabel, ylabel in (
+            (pr, self.box.prec_values, "PR", "Recall", "Precision"),
+            (f1, self.box.f1_curve, "F1", "Confidence", "F1"),
+            (p, self.box.p_curve, "P", "Confidence", "Precision"),
+            (r, self.box.r_curve, "R", "Confidence", "Recall"),
+        ):
+            file = save_dir / f"Box{file}_curve.svg"
+            _plot_curve(
+                x, ys, names, xlabel, ylabel, file, on_plot, ap if ys is pr else None, (total[0], self.box.map50)
+            )
+
+    @property
+    def curves_results(self) -> list:
+        """Return the curves of each class, or of thermal and RGB images if horizon metrics are on."""
+        curves = super().curves_results
+        return [[x, y, *axes] for (x, _, *axes), y in zip(curves, self.camera_curves[1])] if self.horizon else curves
 
     @property
     def keys(self) -> list[str]:

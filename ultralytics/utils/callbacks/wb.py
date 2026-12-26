@@ -174,11 +174,14 @@ def on_train_end(trainer):
     # Curve rows exist only for classes with val labels, in ap_class_index order
     metrics = trainer.validator.metrics
     if trainer.args.plots and metrics.curves and len(metrics.ap_class_index):
+        names = [metrics.names[c] for c in metrics.ap_class_index]
+        if getattr(metrics, "horizon", None):
+            names = metrics.camera_curves[0]
         for curve_name, (x, y, x_title, y_title) in zip(metrics.curves, metrics.curves_results):
             _plot_curve(
                 x,
                 y,
-                names=[metrics.names[c] for c in metrics.ap_class_index],
+                names=names,
                 id=f"curves/{curve_name}",
                 title=curve_name,
                 x_title=x_title,
