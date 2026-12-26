@@ -2080,7 +2080,7 @@ def test_val_native(tmp_path):
         n, _, h, w = b["img"].shape
         assert n == 1 or n * h * w <= 4 * 160 * 160
         for im, (h0, w0), f, box in zip(b["img"], b["ori_shape"], b["im_file"], b["bboxes"]):
-            assert (h, w) == (math.ceil(h0 / 32 + 0.5) * 32, math.ceil(w0 / 32 + 0.5) * 32)  # border as in rect
+            assert (h, w) == (math.ceil(h0 / 32) * 32, math.ceil(w0 / 32) * 32)  # no extra border
             top, left = round((h - h0) / 2 - 0.1), round((w - w0) / 2 - 0.1)
             source = torch.from_numpy(cv2.imread(f)[..., ::-1].copy()).permute(2, 0, 1)
             assert torch.equal(im[:, top : top + h0, left : left + w0], source)  # no pixel was resampled

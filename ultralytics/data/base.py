@@ -526,7 +526,7 @@ class BaseDataset(Dataset):
         Larger images get smaller batches: a batch holds no more pixels than batch_size images of imgsz x imgsz, or else
         a single image.
         """
-        shapes = np.ceil(np.array([x["shape"] for x in self.labels]) / self.stride + self.pad).astype(int) * self.stride
+        shapes = np.ceil(np.array([x["shape"] for x in self.labels]) / self.stride).astype(int) * self.stride
         order = np.lexsort(shapes.T)
         shapes = shapes[order]
         self.im_files = [self.im_files[i] for i in order]
