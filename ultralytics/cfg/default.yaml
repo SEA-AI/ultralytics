@@ -139,6 +139,7 @@ fill_value: 114 # (int) fill value for letterbox & mosaic (default 114, or 0 wit
 compression: 0.0 # (float) JPEG compression probability, quality 50-100 (ignored with custom augmentations)
 rain: 0.0 # (float) probability of rain on each color image, before mosaic
 haze: 0.0 # (float) probability of haze on each color image, before mosaic; with horizon=True it gets denser towards the horizon
+horizon_cut: 0.0 # (float) probability to cut the bottom of each image so that the horizon lies close to the bottom edge, needs horizon=True
 pre_mosaic: False # (bool) apply the Albumentations steps (JPEG, blur, custom augmentations) and HSV to each image before mosaic
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
 scaleup: 1.0 # (float) probability to enlarge training images smaller than imgsz, otherwise they get a border; always 1.0 with mosaic

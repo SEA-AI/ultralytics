@@ -2190,6 +2190,45 @@ class Haze(BaseTransform):
         return (im * keep + air * (1 - keep)).astype(np.uint8)
 
 
+class HorizonCut(BaseTransform):
+    """Cut the rows at the bottom of an image, so that its horizon ends up close to the bottom edge.
+
+    Images without a label stay as they are, and so do images whose horizon is too high or already low enough.
+
+    Attributes:
+        p (float): Probability of the cut.
+    """
+
+    def __init__(self, p: float = 0.0) -> None:
+        """Initialize the horizon cut.
+
+        Args:
+            p (float): Probability of the cut.
+        """
+        self.p = p
+
+    def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
+        """Leave 2-10% of the new image height below the center of the horizon with probability `p`."""
+        instances = labels["instances"]
+        if random.random() >= self.p or not len(instances.segments):
+            return labels
+        h, w = labels["img"].shape[:2]
+        y = instances.segments[0, :, 1].mean() * (h if instances.normalized else 1)
+        new_h = round(y / (1 - random.uniform(0.02, 0.1)))
+        if not 0.25 * h <= new_h < h:
+            return labels
+        fmt, normalized = instances._bboxes.format, instances.normalized
+        instances.denormalize(w, h)
+        keep = instances.crop((0, 0, w, new_h), preserve_obb=True)
+        instances.convert_bbox(fmt)
+        if normalized:
+            instances.normalize(w, new_h)
+        labels["instances"], labels["cls"] = instances[keep], labels["cls"][keep]
+        labels["img"] = np.ascontiguousarray(labels["img"][:new_h])
+        labels["resized_shape"] = (new_h, w)
+        return labels
+
+
 class Albumentations(BaseTransform):
     """Albumentations transformations for image augmentation.
 
@@ -2978,7 +3017,8 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
     ]
     # Steps for each source image, before mosaic and geometry. Add new per-image augmentations here.
     haze = Haze(p=hyp.haze, horizon=hyp.horizon)
-    image = Compose([Rain(p=hyp.rain), haze, *(color if hyp.pre_mosaic else [])])
+    cut = [HorizonCut(p=hyp.horizon_cut)] if hyp.horizon and hyp.horizon_cut else []
+    image = Compose([Rain(p=hyp.rain), haze, *cut, *(color if hyp.pre_mosaic else [])])
     mosaic = Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value)
     mosaic.pre_transform = image  # the other images of the mosaic
     affine = RandomPerspective(

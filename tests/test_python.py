@@ -2087,6 +2087,27 @@ def test_haze_at_horizon():
     assert np.array_equal(Haze(horizon=True).haze(im, 0.9, instances), Haze().haze(im, 0.9, instances))
 
 
+def test_horizon_cut(tmp_path):
+    """The cut must move a tilted horizon close to the bottom edge, and its label with it."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    x, y = np.meshgrid(np.arange(200), np.arange(160))
+    im = np.where(y > 80 + 0.02 * x, 40, 200).astype(np.uint8)  # the sea is dark
+    cv2.imwrite(str(tmp_path / "a.png"), im)
+    box = np.array([[0, 78], [200, 82], [200, 86], [0, 82]]) / (200, 160)
+    (tmp_path / "a.txt").write_text("0 " + " ".join(f"{v:.6f}" for v in box.ravel()) + "\n")
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 200, "horizon": True, "horizon_cut": 1.0})
+    data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=1, data=data, mode="train")
+    labels = dataset.transforms.transforms[0].transforms[0](dataset.get_image_and_label(0))  # the steps per image
+    h, w = labels["img"].shape[:2]
+    assert labels["resized_shape"] == (h, w) and w == 200
+    cy = labels["instances"].segments[0, :, 1].mean() * h
+    assert abs(cy - 82) < 0.5 and 0.88 < cy / h < 0.99
+    assert abs((labels["img"][:, 100, 0] > 120).sum() - cy) < 2  # the label is still on the line
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""
