@@ -991,8 +991,9 @@ def horizon_tile(
     annotator = Annotator(np.ascontiguousarray(im), font_size=font_size, pil=True, example=caption)
     label, pred, raw = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction", "raw"))
     if boxes is not None:
-        for box in (ops.xywhr2xyxyxyxy(boxes) * scale).round().astype(np.int32):
-            cv2.polylines(annotator.im, [box], True, raw, 1, cv2.LINE_AA)
+        for i, box in enumerate((ops.xywhr2xyxyxyxy(boxes) * scale).round().astype(np.int32), 1):
+            color, width = (pred, 2) if i == len(boxes) else (raw, 1)
+            cv2.polylines(annotator.im, [box], True, color, width, cv2.LINE_AA)
     for line, color in zip(lines, (label, pred)):
         if np.isfinite(line).all():
             left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
