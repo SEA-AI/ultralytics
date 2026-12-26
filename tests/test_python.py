@@ -2108,6 +2108,21 @@ def test_horizon_cut(tmp_path):
     assert abs((labels["img"][:, 100, 0] > 120).sum() - cy) < 2  # the label is still on the line
 
 
+def test_clip_horizon_line():
+    """A horizon cut by the image edge must keep its line, although half of its box is outside."""
+    from ultralytics.utils.instance import Instances
+    from ultralytics.utils.ops import xyxyxyxy2xywhr
+
+    corners = np.array([[[-50, 0], [250, 6], [250, 26], [-50, 20]]], dtype=np.float32)  # y = 12 at x = 50, slope 0.02
+    instances = Instances(
+        np.array([[-50, 0, 250, 26]], dtype=np.float32), corners, bbox_format="xyxy", normalized=False
+    )
+    instances.add_padding(0, -8)
+    instances.clip(200, 160, preserve_obb=True, line=True)
+    x, y, w, _, angle = xyxyxyxy2xywhr(instances.segments)[0]
+    assert abs(y + (50 - x) * np.tan(angle) - 4) < 0.1 and abs(np.tan(angle) - 0.02) < 1e-3 and 195 < w < 205
+
+
 @pytest.mark.parametrize("augment", [False, True])
 def test_convert_16bit_to_8bit(augment):
     """16-bit thermal conversion must build without albumentations warnings (ignored args silently change behavior)."""

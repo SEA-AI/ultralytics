@@ -161,6 +161,7 @@ class BaseDataset(Dataset):
         self.prefix = prefix
         self.fraction = get_split_fraction(fraction, "train")
         self.channels = channels
+        self.horizon = hyp.horizon  # clip oriented boxes as lines
         self.pre_crop = hyp.pre_crop if augment else 0.0  # probability of a full-resolution random crop
         self.scaleup = hyp.scaleup if augment else 1.0  # probability of enlarging an image smaller than imgsz
         self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
@@ -609,7 +610,7 @@ class BaseDataset(Dataset):
         instances.convert_bbox("xyxy")
         instances.denormalize(w0, h0)
         instances.add_padding(-x, -y)
-        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False))
+        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False), line=self.horizon)
         label["cls"] = label["cls"][instances.remove_zero_area_boxes()]
         instances.normalize(w, h)
         instances.convert_bbox(fmt)
