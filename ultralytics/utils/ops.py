@@ -572,12 +572,12 @@ def xywhr2line(x):
     return stack([ctr + vec, ctr - vec], -2)
 
 
-def merge_rbox_lines(boxes: torch.Tensor, conf: torch.Tensor, shape: tuple[int, int], rounds: int = 5) -> torch.Tensor:
-    """Average the center lines of rotated boxes into one line, with less weight for boxes that disagree.
+def merge_lines(boxes: torch.Tensor, conf: torch.Tensor, shape: tuple[int, int], rounds: int = 5) -> torch.Tensor:
+    """Merge the center lines of rotated boxes into one line, by an iteratively reweighted average (IRLS).
 
     A center line runs through the center of a box along its longer side. Only its heights at the left and right image
-    borders are averaged, so the size of a box doesn't count. The average is iteratively reweighted (IRLS): each weight
-    is the confidence times the Cauchy weight of the distance to the current line, starting at the most confident box.
+    borders are averaged, so the size of a box doesn't count. Lines that disagree count less: each weight is the
+    confidence times the Cauchy weight of the distance to the current line, starting at the most confident box.
 
     Args:
         boxes (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
