@@ -786,16 +786,24 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
             chart.text(x, 653, Plots.shorten(names[i], (10, 7)), 19, "end", angle=60)
         elif j % stride == 0:
             chart.text(x, 662, i, 19)
-    panels = [
-        (110, "Box centers", "Normalized x and y coordinates", boxes[:, :2], (0, 1)),
-        (910, "Box sizes", "Normalized width and height", boxes[:, 2:4], (0, 1)),
-    ]
     if horizons is None:
         chart.panel("Box shapes", f"Centered sample   ·   {min(len(cls), 500):,} of {len(cls):,}", (808, 8, 784, 784))
         for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
             chart.draw.rectangle(
                 (1200 - w, 452 - h, 1200 + w, 452 + h), outline=colors(i), width=1 if len(cls) > 100 else 2
             )
+        for left, title, subtitle, (x, y) in (
+            (110, "Box centers", "Normalized x and y coordinates", (0, 1)),
+            (910, "Box sizes", "Normalized width and height", (2, 3)),
+        ):
+            chart.panel(title, subtitle, (left - 102, 808, 784, 784))
+            chart.axes((left, 936, 610, 610), (0, 1), (0, 1))
+            hist = np.histogram2d(*boxes[:1000000, [x, y]].T, bins=50, range=((0, 1), (0, 1)))[0]
+            peak = hist.max()
+            for i, j in zip(*hist.nonzero()):
+                chart.rect(
+                    left + i * 12.2, 936 + (49 - j) * 12.2, 12.2, 12.2, Plots.tint(Plots.palette[0], hist[i, j] / peak)
+                )
     else:
         size = np.array([lb["shape"][::-1] for lb in horizons for _ in lb["segments"]]).reshape(-1, 1, 2)
         corners = np.array([x for lb in horizons for x in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
@@ -808,19 +816,16 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         dx, dy = (ends[:, 1] - ends[:, 0]).T
         tilt = np.degrees(np.arctan(dy / np.where(dx == 0, 1e-6, dx)))
         limit = math.ceil(np.abs(tilt).max(initial=1))
-        values = np.stack((tilt, 1 - boxes[:, 1]), 1)
-        panels = [
-            (110, "Horizon height and tilt", "Tilt in degrees, height from the bottom edge", values, (-limit, limit))
-        ]
-    for left, title, subtitle, values, lim in panels:
-        chart.panel(title, subtitle, (left - 102, 808, 784, 784))
-        chart.axes((left, 936, 610, 610), lim, (0, 1))
-        hist = np.histogram2d(*values[:1000000].T, bins=50, range=(lim, (0, 1)))[0]
-        peak = hist.max()
-        for i, j in zip(*hist.nonzero()):
-            chart.rect(
-                left + i * 12.2, 936 + (49 - j) * 12.2, 12.2, 12.2, Plots.tint(Plots.palette[0], hist[i, j] / peak)
-            )
+        for left, title, subtitle, values, lim in (
+            (110, "Horizon height", "Share of the image height, from the bottom edge", 1 - boxes[:, 1], (0, 1)),
+            (910, "Horizon tilt", "Degrees", tilt, (-limit, limit)),
+        ):
+            hist = np.histogram(values, bins=50, range=lim)[0]
+            peak = hist.max(initial=1)
+            chart.panel(title, subtitle, (left - 102, 808, 784, 784))
+            chart.axes((left, 936, 610, 610), lim, (0, peak))
+            for i, h in enumerate(hist * 610 / peak):
+                chart.rect(left + i * 12.2, 1546 - h, 12.2, h, colors(0))
     chart.image.save(fname, quality=92)
     if on_plot:
         on_plot(fname)
