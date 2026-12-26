@@ -569,7 +569,7 @@ class OBB26(OBB):
         return preds
 
 
-class HorizonOBB(nn.Module):
+class HorizonLine(nn.Module):
     """Predict one horizon line per image as a rotated box, by fitting a line through a distance map.
 
     Every cell of a feature map predicts its trust and its vertical distance to the line. A weighted least squares fit
@@ -581,7 +581,7 @@ class HorizonOBB(nn.Module):
         cv (nn.Sequential): Convolution layers for the trust logits and the distances in cells.
 
     Examples:
-        >>> head = HorizonOBB(nc=1, ch=(64,)).eval()
+        >>> head = HorizonLine(nc=1, ch=(64,)).eval()
         >>> boxes, maps = head([torch.randn(1, 64, 32, 40)])  # (1, 1, 7) in xywh, conf, cls, angle and (1, 2, 32, 40)
     """
 
@@ -591,7 +591,7 @@ class HorizonOBB(nn.Module):
     def __init__(self, nc: int = 1, stride: int = 16, ch: tuple = ()):
         """Initialize the head for `nc` classes (must be 1), and the stride and channels of its single input."""
         super().__init__()
-        assert nc == 1 and len(ch) == 1, f"HorizonOBB needs one class and one input, got nc={nc} and {len(ch)} inputs"
+        assert nc == 1 and len(ch) == 1, f"HorizonLine needs one class and one input, got nc={nc} and {len(ch)} inputs"
         self.stride = stride
         c = ch[0] // 2
         self.cv = nn.Sequential(Conv(ch[0], c, 3), nn.Conv2d(c, 2, 1))

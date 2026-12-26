@@ -4,7 +4,7 @@
 
 # Parameters
 nc: 1 # number of classes
-scales: # model compound scaling constants, i.e. 'model=yolo26p-horizon-line-p3.yaml' will call yolo26-horizon-line-p3.yaml with scale 'p'
+scales: # model compound scaling constants, i.e. 'model=yolo26p-horizon-line.yaml' will call yolo26-horizon-line.yaml with scale 'p'
   # [depth, width, max_channels]
   p: [0.50, 0.125, 512]
   n: [0.50, 0.25, 1024]
@@ -34,4 +34,4 @@ head:
   - [[-1, 4], 1, Concat, [1]] # cat backbone P3
   - [-1, 2, C3k2, [256, True]] # 16 (P3/8)
 
-  - [[16], 1, HorizonOBB, [nc, 8]] # HorizonOBB(P3)
+  - [[16], 1, HorizonLine, [nc, 8]] # HorizonLine(P3)

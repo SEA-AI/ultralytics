@@ -57,7 +57,7 @@ from ultralytics.nn.modules import (
     GhostConv,
     HGBlock,
     HGStem,
-    HorizonOBB,
+    HorizonLine,
     ImagePoolingAttn,
     Index,
     LRPCHead,
@@ -687,7 +687,7 @@ class OBBModel(DetectionModel):
 
     def init_criterion(self):
         """Initialize the loss criterion for the model."""
-        if isinstance(self.model[-1], HorizonOBB):
+        if isinstance(self.model[-1], HorizonLine):
             return HorizonLoss(self)
         return E2ELoss(self, v8OBBLoss) if getattr(self.model[-1], "one2one_cv2", None) is not None else v8OBBLoss(self)
 
@@ -1911,6 +1911,7 @@ def torch_safe_load(weight, safe_only=None):
                 "ultralytics.nn.modules.block.Silence": "torch.nn.Identity",  # YOLOv9e
                 "ultralytics.nn.tasks.YOLOv10DetectionModel": "ultralytics.nn.tasks.DetectionModel",  # YOLOv10
                 "ultralytics.utils.loss.v10DetectLoss": "ultralytics.utils.loss.E2EDetectLoss",  # YOLOv10
+                "ultralytics.nn.modules.head.HorizonOBB": "ultralytics.nn.modules.head.HorizonLine",
                 # resolve cross-platform pathlib pickle incompatibility
                 **(
                     {"pathlib.PosixPath": "pathlib.WindowsPath"}
@@ -2251,7 +2252,7 @@ def parse_model(d, ch, verbose=True):
                 m.legacy = legacy
         elif m is Depth:
             args = [*args[:1], [ch[x] for x in f]]  # c_mid, ch tuple; drops the legacy mode arg old checkpoints store
-        elif m in frozenset({SemanticSegment, HorizonOBB}):
+        elif m in frozenset({SemanticSegment, HorizonLine}):
             args.append([ch[x] for x in f])  # nc, ch tuple
         elif m is v10Detect:
             args.append([ch[x] for x in f])
@@ -2351,7 +2352,7 @@ def guess_model_task(model):
             return "segment"
         if "pose" in m:
             return "pose"
-        if "obb" in m:
+        if "obb" in m or m == "horizonline":
             return "obb"
         if "depth" in m:
             return "depth"
@@ -2377,7 +2378,7 @@ def guess_model_task(model):
                 return "classify"
             elif isinstance(m, Pose):
                 return "pose"
-            elif isinstance(m, (OBB, HorizonOBB)):
+            elif isinstance(m, (OBB, HorizonLine)):
                 return "obb"
             elif isinstance(m, Depth):
                 return "depth"

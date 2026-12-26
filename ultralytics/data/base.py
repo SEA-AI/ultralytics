@@ -610,7 +610,7 @@ class BaseDataset(Dataset):
         instances.convert_bbox("xyxy")
         instances.denormalize(w0, h0)
         instances.add_padding(-x, -y)
-        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False), line=self.horizon)
+        instances.clip(w, h, preserve_obb=getattr(self, "use_obb", False), preserve_line=self.horizon)
         label["cls"] = label["cls"][instances.remove_zero_area_boxes()]
         instances.normalize(w, h)
         instances.convert_bbox(fmt)

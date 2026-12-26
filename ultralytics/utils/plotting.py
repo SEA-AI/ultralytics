@@ -985,7 +985,7 @@ def plot_images(
         "semantic_mask",
         "depth",
         "targets",
-        "maps",
+        "horizon_maps",
     ):
         if k not in labels:
             continue
@@ -1003,7 +1003,7 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
-    maps = labels.get("maps")  # trust logits and distances in cells, from `HorizonOBB`
+    maps = labels.get("horizon_maps")  # trust logits and distances in cells, from `HorizonLine`
     targets = labels.get("targets")  # true horizons as rows of batch index and normalized xywhr
     if horizon and confs is None:
         class_colors = ["#ffffff"]
