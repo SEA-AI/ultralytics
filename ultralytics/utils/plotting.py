@@ -1114,7 +1114,14 @@ def plot_images(
                         conf_text = f" {conf[j]:.1f}" if conf is not None and show_conf else ""
                         label = f"{c}{conf_text}" if show_labels else conf_text.strip()
                         if horizon_lines is not None:
-                            annotator.box_label(horizon_lines[j].astype(np.int64).tolist(), label, color)
+                            ends = horizon_lines[j].astype(np.int64).tolist()
+                            visible, (x1, y1), (x2, y2) = cv2.clipLine((x, y, w, h), *ends)
+                            if visible:  # the label goes below the lower end, where it can't cover the line
+                                cv2.line(annotator.im, (x1, y1), (x2, y2), color, annotator.lw)
+                                patch = _label_patch(annotator.font, label, color, annotator.get_txt_color(color, None))
+                                ph, pw = patch.shape[:2]
+                                left = np.clip(x1 if y1 > y2 else x2 - pw, x, x + w - pw)
+                                annotator._draw(left, min(max(y1, y2) + lw, y + h - ph), patch)
                         else:
                             annotator.box_label(box, label, color=color)
 
