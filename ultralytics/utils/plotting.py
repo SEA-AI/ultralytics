@@ -762,7 +762,7 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         save_dir (Path, optional): Directory to save the plot.
         on_plot (Callable, optional): Function to call after plot is saved.
         horizons (list[dict[str, Any]], optional): Dataset labels with the image 'shape' and the normalized corners in
-            'segments', to plot horizon lines and tilts instead of box shapes and sizes.
+            'segments', to plot horizon lines, heights and tilts instead of boxes.
     """
     fname = Path(save_dir) / "labels.jpg"
     LOGGER.info(f"Plotting labels to {fname}...")
@@ -787,7 +787,10 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         elif j % stride == 0:
             chart.text(x, 662, i, 19)
     sample = f"{min(len(cls), 500):,} of {len(cls):,}"
-    sizes = "Box sizes", "Normalized width and height", boxes[:, 2:4], (0, 1)
+    panels = [
+        (110, "Box centers", "Normalized x and y coordinates", boxes[:, :2], (0, 1)),
+        (910, "Box sizes", "Normalized width and height", boxes[:, 2:4], (0, 1)),
+    ]
     if horizons is None:
         chart.panel("Box shapes", f"Centered sample   ·   {sample}", (808, 8, 784, 784))
         for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
@@ -804,11 +807,9 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         dx, dy = (ends[:, 1] - ends[:, 0]).T
         tilt = np.degrees(np.arctan(dy / np.where(dx == 0, 1e-6, dx)))
         limit = math.ceil(np.abs(tilt).max(initial=1))
-        sizes = "Horizon tilt", "Degrees and normalized y coordinate", np.stack((tilt, boxes[:, 1]), 1), (-limit, limit)
-    for left, (title, subtitle, values, lim) in (
-        (110, ("Box centers", "Normalized x and y coordinates", boxes[:, :2], (0, 1))),
-        (910, sizes),
-    ):
+        values = np.stack((tilt, 1 - boxes[:, 1]), 1)
+        panels = [(110, "Horizon height and tilt", "Tilt in degrees, height from the bottom edge", values, (-limit, limit))]
+    for left, title, subtitle, values, lim in panels:
         chart.panel(title, subtitle, (left - 102, 808, 784, 784))
         chart.axes((left, 936, 610, 610), lim, (0, 1))
         hist = np.histogram2d(*values[:1000000].T, bins=50, range=(lim, (0, 1)))[0]
