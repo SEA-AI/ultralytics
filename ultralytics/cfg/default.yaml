@@ -143,9 +143,9 @@ horizon_crop: 0.0 # (float) probability to cut the bottom of each image so that 
 pre_mosaic: False # (bool) apply the Albumentations steps (JPEG, blur, custom augmentations) and HSV to each image before mosaic
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
 scaleup: 1.0 # (float) probability to enlarge training images smaller than imgsz, otherwise they get a border; always 1.0 with mosaic
-val_native: False # (bool) validate at native image size, padded to the stride, instead of resizing to imgsz
+val_orig_size: False # (bool) validate on images at their original size, padded to the stride, instead of resized to imgsz
 horizon: False # (bool) treat OBB as horizon lines: plot lines, and score the most confident box by Line IoU in val
-horizon_boxes: 1 # (int) most confident boxes to merge into one horizon in val, 1 uses the best box as is
+merge_topk: 1 # (int) number of most confident boxes whose center lines are averaged into one horizon in val, 1 keeps the best box, needs horizon=True
 
 # Custom config.yaml ---------------------------------------------------------------------------------------------------
 cfg: # (str, optional) path to a config.yaml that overrides defaults

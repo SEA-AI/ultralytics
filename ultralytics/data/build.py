@@ -389,9 +389,9 @@ def build_dataloader(
         >>> dataloader = build_dataloader(dataset, batch=16, workers=4, shuffle=True)
     """
     dataset_len = len(dataset)
-    native = getattr(dataset, "native_batches", None)  # batches of varying size
-    if native and rank != -1:
-        raise NotImplementedError("'val_native=True' is not supported in distributed training.")
+    orig_size = getattr(dataset, "orig_size_batches", None)  # batches of varying size
+    if orig_size and rank != -1:
+        raise NotImplementedError("'val_orig_size=True' is not supported in distributed training.")
     batch = min(batch, dataset_len)
     seed = torch.initial_seed() - RANK - 1
     sampler = (
@@ -404,7 +404,7 @@ def build_dataloader(
     samples = len(sampler) if sampler is not None else dataset_len
     drop_last = drop_last and samples > batch > 0 and samples % batch != 0
     batches = (samples // batch if drop_last else math.ceil(samples / batch)) if batch else 0
-    batches = len(native) if native else batches
+    batches = len(orig_size) if orig_size else batches
     device_type = getattr(device, "type", str(device).split(":")[0])
     nd = get_torch_device_backend(device).device_count() if device_type not in {"cpu", "mps"} else 0
     # Do not create more worker processes than final loader batches. Single-batch loaders run in-process to avoid
@@ -419,8 +419,8 @@ def build_dataloader(
     return InfiniteDataLoader(
         dataset=dataset,
         **(
-            {"batch_sampler": native}
-            if native
+            {"batch_sampler": orig_size}
+            if orig_size
             else {
                 "batch_size": batch,
                 "shuffle": shuffle and sampler is None,
