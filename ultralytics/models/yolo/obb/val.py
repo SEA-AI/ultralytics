@@ -77,23 +77,23 @@ class OBBValidator(DetectionValidator):
         """Preprocess a batch of images, and keep their input size and camera type for the horizon metrics."""
         im = batch["img"]
         self.input_shape = im.shape[2:]
-        if self.metrics.horizon is not None:  # thermal images have equal channels
-            self.camera = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
+        if self.metrics.horizon_ap is not None:  # thermal images have equal channels
+            self.is_rgb = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
         return super().preprocess(batch)
 
     def get_desc(self) -> str:
         """Return a formatted string summarizing class metrics of YOLO model."""
-        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon or ())
+        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon_ap or ())
 
     def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
         """Return the correct prediction matrix, matched by Line IoU if horizon metrics are on."""
-        if self.metrics.horizon is None:
+        if self.metrics.horizon_ap is None:
             return super()._process_batch(preds, batch)
         target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
         ious = line_iou(target, pred, batch["ori_shape"])
         batch["iou"] = ious[0]  # for the confusion matrix
         self.ious.append(ious[0].max().item() if ious[0].numel() else float(not len(target)))  # 0 if missed
-        camera = float(self.camera[batch["im_file"]])  # 0 is thermal, 1 is RGB
+        camera = float(self.is_rgb[batch["im_file"]])  # 0 is thermal, 1 is RGB
         tp = {
             k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
             for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
@@ -117,7 +117,7 @@ class OBBValidator(DetectionValidator):
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
-        if self.metrics.horizon is None:
+        if self.metrics.horizon_ap is None:
             return preds
         raw = raw if self.end2end else raw.transpose(-1, -2)
         preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
