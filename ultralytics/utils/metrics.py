@@ -1599,17 +1599,20 @@ class OBBMetrics(DetMetrics):
         """
         DetMetrics.__init__(self, names, iouv)
         self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
+        self.camera_curves = None
         if horizon:
             self.stats.update(tp_height=[], tp_tilt=[], pred_camera=[], target_camera=[])
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
         """Process OBB metrics, and those of the horizon if they are on, see `DetMetrics.process`."""
-        stats = super().process(save_dir, plot and self.horizon is None, on_plot)
+        split = len({camera for cameras in self.stats.get("target_camera", ()) for camera in cameras}) > 1
+        self.camera_curves = None  # only with both thermal and RGB images
+        stats = super().process(save_dir, plot and not split, on_plot)
         if self.horizon is not None and stats:
             for name, key in zip(self.horizon, ("tp_height", "tp_tilt")):
                 ap = ap_per_class(stats[key], stats["conf"], stats["pred_cls"], stats["target_cls"])[5]
                 self.horizon[name] = float(ap.mean()) if len(ap) else 0.0
-            if plot and len(self.box.all_ap):
+            if plot and split and len(self.box.all_ap):
                 self.plot_cameras(stats, save_dir, on_plot)
         return stats
 
@@ -1632,9 +1635,11 @@ class OBBMetrics(DetMetrics):
 
     @property
     def curves_results(self) -> list:
-        """Return the curves of each class, or of all, thermal and RGB images if horizon metrics are on."""
+        """Return the curves of each class, or of all, thermal and RGB horizons if both cameras are present."""
         curves = super().curves_results
-        return [[x, y, *axes] for (x, _, *axes), y in zip(curves, self.camera_curves[1])] if self.horizon else curves
+        if self.camera_curves:
+            curves = [[x, y, *axes] for (x, _, *axes), y in zip(curves, self.camera_curves[1])]
+        return curves
 
     @property
     def keys(self) -> list[str]:

@@ -1986,6 +1986,22 @@ def test_horizon_val():
     assert np.array_equal(curves[1][0], metrics.box.f1_curve[0])  # over all images, not the mean of the cameras
 
 
+@pytest.mark.parametrize("cameras,curves", [((0, 0), 1), ((1, 1), 1), ((0, 1), 3)])
+def test_horizon_curves(tmp_path, cameras, curves):
+    """Horizon curves must be split by camera type only if there are both thermal and RGB images."""
+    from ultralytics.utils.metrics import OBBMetrics
+
+    metrics = OBBMetrics({0: "horizon"}, horizon=True)
+    for camera in cameras:
+        tp, zero, camera = np.ones((1, 10), dtype=bool), np.zeros(1), np.array([camera])
+        stat = {"tp": tp, "tp_height": tp, "tp_tilt": tp, "conf": np.ones(1), "pred_cls": zero, "target_cls": zero}
+        stat.update(target_img=zero, im_name="a", pred_camera=camera, target_camera=camera)
+        metrics.update_stats(stat)
+    metrics.process(save_dir=tmp_path, plot=True)
+    assert [len(y) for _, y, *_ in metrics.curves_results] == [curves] * 4
+    assert (tmp_path / "BoxPR_curve.svg").exists()
+
+
 def test_plot_horizon_labels(tmp_path):
     """Horizon labels must be plotted as lines, also for a dataset without any."""
     from ultralytics.utils.plotting import plot_horizon_labels

@@ -177,9 +177,9 @@ def on_train_end(trainer):
     metrics = trainer.validator.metrics
     if trainer.args.plots and metrics.curves and len(metrics.ap_class_index):
         names = [metrics.names[c] for c in metrics.ap_class_index]
-        horizon = bool(getattr(metrics, "horizon", None))
-        if horizon:  # the curve of all images, not the mean of the cameras
-            names = metrics.camera_curves[0]
+        cameras = getattr(metrics, "camera_curves", None)
+        if cameras:  # the curve of all images, not the mean of the cameras
+            names = cameras[0]
         for curve_name, (x, y, x_title, y_title) in zip(metrics.curves, metrics.curves_results):
             _plot_curve(
                 x,
@@ -189,7 +189,7 @@ def on_train_end(trainer):
                 title=curve_name,
                 x_title=x_title,
                 y_title=y_title,
-                mean=not horizon,
+                mean=not cameras,
             )
     wb.run.log({"epoch": trainer.epoch + 1}, commit=True)
 
