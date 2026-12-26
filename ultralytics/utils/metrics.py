@@ -1561,14 +1561,9 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
-        horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
-            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95, and IoU50 the
-            share at 0.50 (COCO's average recall with one detection). Height50-95 and Tilt50-95 are IoU50-95 if the tilt
-            or the height were perfect. Images without a box of at least `HORIZON_CONF` fail every threshold. Confidence
-            and false horizons don't affect the scores.
+        horizon (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height (Tilt50-95) of
+            every line were perfect, or None if horizon metrics are off.
     """
-
-    HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
 
     def __init__(
         self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None, horizon: bool = False
@@ -1578,20 +1573,20 @@ class OBBMetrics(DetMetrics):
         Args:
             names (dict[int, str], optional): Dictionary of class names.
             iouv (torch.Tensor, optional): The validator's IoU thresholds, used to name the metric keys.
-            horizon (bool): Whether to report horizon metrics and use IoU50-95 as fitness.
+            horizon (bool): Whether to report horizon metrics.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.horizon = dict.fromkeys(("IoU50-95", "IoU50", "Height50-95", "Tilt50-95"), 0.0) if horizon else None
+        self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
         if horizon:
-            self.stats["horizon"] = []
+            self.stats.update(tp_height=[], tp_tilt=[])
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
-        """Process OBB metrics and summarize the horizon Line IoUs, see `DetMetrics.process`."""
+        """Process OBB metrics, and those of the horizon if they are on, see `DetMetrics.process`."""
         stats = super().process(save_dir, plot, on_plot)
-        if self.horizon is not None and len(stats["horizon"]):
-            passed = (stats["horizon"][..., None] >= np.linspace(0.5, 0.95, 10)).mean(0)  # line, height, tilt x 10
-            line, height, tilt = passed.mean(1)
-            self.horizon = dict(zip(self.horizon, map(float, (line, passed[0, 0], height, tilt))))
+        if self.horizon is not None and stats:
+            for name, key in zip(self.horizon, ("tp_height", "tp_tilt")):
+                ap = ap_per_class(stats[key], stats["conf"], stats["pred_cls"], stats["target_cls"])[5]
+                self.horizon[name] = float(ap.mean()) if len(ap) else 0.0
         return stats
 
     @property
@@ -1606,11 +1601,6 @@ class OBBMetrics(DetMetrics):
     def class_result(self, i: int) -> tuple[float, ...]:
         """Return the box results of a class, and the horizon metrics of all classes if they are on."""
         return super().class_result(i) + tuple((self.horizon or {}).values())
-
-    @property
-    def fitness(self) -> float:
-        """Return the IoU50-95 if horizon metrics are on, otherwise the fitness of the boxes."""
-        return super().fitness if self.horizon is None else self.horizon["IoU50-95"]
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):

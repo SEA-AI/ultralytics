@@ -1953,25 +1953,26 @@ def test_horizon_fill_value():
     assert get_cfg({**vars(DEFAULT_CFG), "horizon": True}).fill_value == 114  # resumed runs keep their border
 
 
-def test_horizon_metrics():
-    """A missed horizon must fail every Line IoU threshold, and height and tilt must be scored apart."""
-    from ultralytics.utils.metrics import OBBMetrics
-
-    metrics = OBBMetrics({0: "horizon"}, horizon=True)
-    ious = np.array([[1.0, 1.0, 1.0], [0.72, 0.72, 1.0], [0.0, 0.0, 0.0], [0.4, 1.0, 0.4]])
-    metrics.stats = {k: [np.zeros((0, 10)) if k == "tp" else np.zeros(0)] for k in metrics.stats}
-    metrics.stats["horizon"] = [ious]
-    metrics.process()
-    expected = {"IoU50-95": 1.5 / 4, "IoU50": 2 / 4, "Height50-95": 2.5 / 4, "Tilt50-95": 2 / 4}
-    assert metrics.horizon == pytest.approx(expected)
-
-
 def test_horizon_val():
-    """Horizon validation of the sub-nano model must report IoU50-95 as fitness, and leave plain OBB metrics as is."""
+    """Horizon validation must score only the most confident box, by Line IoU, also for height and tilt alone."""
+    from ultralytics.models.yolo.obb import OBBValidator
+
+    validator = OBBValidator(args={"horizon": True})
+    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0))}
+    label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
+    short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
+    low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
+    for pred, line, height in ((short, True, True), (low, False, False)):
+        batch = {"cls": torch.zeros(1), "bboxes": label, **shape}
+        tp = validator._process_batch({"cls": torch.zeros(1), "bboxes": pred}, batch)
+        assert [bool(tp[k].all()) for k in ("tp", "tp_height", "tp_tilt")] == [line, height, True]
+    tp = validator._process_batch({"cls": torch.zeros(0), "bboxes": torch.zeros(0, 5)}, batch)  # missed
+    assert all(v.shape == (0, 10) for v in tp.values())
+
     model = YOLO("yolo26p-horizon-obb.yaml")
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
-    assert "metrics/IoU50-95(B)" not in results[False].results_dict
-    assert results[True].results_dict["metrics/IoU50-95(B)"] == results[True].fitness
+    assert "metrics/Height50-95(B)" not in results[False].results_dict
+    assert results[True].results_dict["metrics/mAP50-95(B)"] == results[True].fitness
 
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])
@@ -2006,7 +2007,7 @@ def test_val_native_model():
     results = YOLO("yolo26p-horizon-obb.yaml").val(
         data="dota8.yaml", imgsz=32, horizon=True, val_native=True, plots=False
     )
-    assert 0 <= results.results_dict["metrics/IoU50-95(B)"] <= 1
+    assert 0 <= results.results_dict["metrics/Tilt50-95(B)"] <= 1
 
 
 def test_val_native(tmp_path):

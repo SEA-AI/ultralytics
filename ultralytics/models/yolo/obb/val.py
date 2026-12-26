@@ -75,20 +75,14 @@ class OBBValidator(DetectionValidator):
         return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon or ())
 
     def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
-        """Return the correct prediction matrix, and the most confident box's Line IoUs if horizon metrics are on.
-
-        A missed horizon has zero IoU. Images without a horizon label are not scored.
-        """
-        stat = super()._process_batch(preds, batch)
-        if self.metrics.horizon is not None:
-            ious = np.zeros((min(len(batch["cls"]), 1), 3))  # line, height only, tilt only
-            if len(ious) and (preds["conf"] >= self.metrics.HORIZON_CONF).any():
-                target = self.scale_preds(batch, batch)["bboxes"]
-                pred = self.scale_preds(preds, batch)["bboxes"][preds["conf"].argmax()][None]
-                iou = torch.cat(line_iou(target, pred, batch["ori_shape"]), 1)
-                ious[0] = iou[iou[:, 0].argmax()].cpu().numpy()  # closest label
-            stat["horizon"] = ious
-        return stat
+        """Return the correct prediction matrix, matched by Line IoU if horizon metrics are on."""
+        if self.metrics.horizon is None:
+            return super()._process_batch(preds, batch)
+        target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
+        return {
+            k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
+            for k, iou in zip(("tp", "tp_height", "tp_tilt"), line_iou(target, pred, batch["ori_shape"]))
+        }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
         """Postprocess OBB predictions.
@@ -102,6 +96,8 @@ class OBBValidator(DetectionValidator):
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
+        if self.metrics.horizon is not None:
+            preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
         return preds
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
