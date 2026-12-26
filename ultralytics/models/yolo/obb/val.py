@@ -70,6 +70,11 @@ class OBBValidator(DetectionValidator):
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
 
+    def preprocess(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """Preprocess a batch of images, and keep their input size for `postprocess`."""
+        self.input_shape = batch["img"].shape[2:]
+        return super().preprocess(batch)
+
     def get_desc(self) -> str:
         """Return a formatted string summarizing class metrics of YOLO model."""
         return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon or ())
@@ -93,11 +98,19 @@ class OBBValidator(DetectionValidator):
         Returns:
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
+        raw = preds[0] if isinstance(preds, (list, tuple)) else preds
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
-        if self.metrics.horizon is not None:
-            preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
+        if self.metrics.horizon is None:
+            return preds
+        preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
+        if self.args.horizon_boxes > 1:
+            for pred, x in zip(preds, raw if self.end2end else raw.transpose(-1, -2)):
+                conf = x[:, 4] if self.end2end else x[:, 4:-1].amax(1)
+                conf, i = conf.topk(min(self.args.horizon_boxes, len(conf)))
+                if len(pred["conf"]):
+                    pred["bboxes"] = ops.merge_horizons(x[i][:, [0, 1, 2, 3, -1]], conf, self.input_shape)[None]
         return preds
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:

@@ -144,6 +144,7 @@ pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-
 scaleup: 1.0 # (float) probability to enlarge training images smaller than imgsz, otherwise they get a border; always 1.0 with mosaic
 val_native: False # (bool) validate at native image size, padded to the stride, instead of resizing to imgsz
 horizon: False # (bool) treat OBB as horizon lines: plot lines, and score the most confident box by Line IoU in val
+horizon_boxes: 1 # (int) most confident boxes to merge into one horizon in val, 1 uses the best box as is
 
 # Custom config.yaml ---------------------------------------------------------------------------------------------------
 cfg: # (str, optional) path to a config.yaml that overrides defaults

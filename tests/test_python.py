@@ -1973,6 +1973,20 @@ def test_horizon_val():
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/Height50-95(B)" not in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(B)"] == results[True].fitness
+    model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, plots=False)
+
+
+def test_merge_horizons():
+    """Merged horizons must follow the boxes that agree, not the outlier, whatever their box position and long side."""
+    from ultralytics.utils.ops import merge_horizons
+
+    a, right = 0.1, math.pi / 2
+    y = [256 + (x - 320) * math.tan(a) for x in (100, 320, 600)]
+    line = [[100, y[0], 90, 5, a], [320, y[1], 5, 700, a - right], [600, y[2], 80, 5, a]]  # one line, three boxes
+    boxes, conf = torch.tensor([[320.0, 100.0, 640.0, 15.0, -0.3], *line]), torch.tensor([0.5, 0.6, 0.4, 0.4])
+    x, y, w, h, r = merge_horizons(boxes, conf, (512, 640)).tolist()
+    assert (x, h) == (320, 5) and w >= 640
+    assert abs(y - 256) < 0.5 and abs(r - a) < 0.002
 
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])

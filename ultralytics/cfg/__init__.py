@@ -269,6 +269,7 @@ CFG_INT_KEYS = frozenset(
         "close_mosaic",
         "mask_ratio",
         "max_det",
+        "horizon_boxes",
         "vid_stride",
         "line_width",
         "nbs",
@@ -281,6 +282,7 @@ CFG_INT_MIN = {  # minimum valid values for integer arguments used as counts, di
     "patience": 0,  # 0 disables early stopping
     "nbs": 1,
     "max_det": 1,
+    "horizon_boxes": 1,
     "mask_ratio": 1,
     "vid_stride": 1,
     "seed": 0,
