@@ -1956,6 +1956,7 @@ def test_horizon_fill_value():
 def test_horizon_val():
     """Horizon validation must score only the most confident box, by Line IoU, also for height and tilt alone."""
     from ultralytics.models.yolo.obb import OBBValidator
+    from ultralytics.utils.metrics import ConfusionMatrix
 
     validator = OBBValidator(args={"horizon": True})
     shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0))}
@@ -1966,6 +1967,9 @@ def test_horizon_val():
         batch = {"cls": torch.zeros(1), "bboxes": label, **shape}
         tp = validator._process_batch({"cls": torch.zeros(1), "bboxes": pred}, batch)
         assert [bool(tp[k].all()) for k in ("tp", "tp_height", "tp_tilt")] == [line, height, True]
+        matrix = ConfusionMatrix(names={0: "horizon"}, task="obb")
+        matrix.process_batch({"cls": torch.zeros(1), "bboxes": pred, "conf": torch.ones(1)}, batch)
+        assert matrix.matrix[0, 0] == line  # matched by Line IoU too
     tp = validator._process_batch({"cls": torch.zeros(0), "bboxes": torch.zeros(0, 5)}, batch)  # missed
     assert all(v.shape == (0, 10) for v in tp.values())
 
@@ -1974,6 +1978,17 @@ def test_horizon_val():
     assert "metrics/Height50-95(B)" not in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(B)"] == results[True].fitness
     model.val(data="dota8.yaml", imgsz=32, horizon=True, horizon_boxes=64, plots=False)
+
+
+def test_plot_horizon_labels(tmp_path):
+    """Horizon labels must be plotted as lines, also for a dataset without any."""
+    from ultralytics.utils.plotting import plot_horizon_labels
+
+    corners = np.array([[0.0, 0.4], [1.0, 0.5], [1.0, 0.6], [0.0, 0.5]], dtype=np.float32)
+    for i, segments in enumerate(([corners], [])):
+        (tmp_path / str(i)).mkdir()
+        plot_horizon_labels([{"shape": (512, 640), "segments": segments}], save_dir=tmp_path / str(i))
+        assert (tmp_path / str(i) / "labels.jpg").exists()
 
 
 def test_merge_horizons():

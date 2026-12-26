@@ -15,7 +15,7 @@ from ultralytics.engine.trainer import BaseTrainer
 from ultralytics.models import yolo
 from ultralytics.nn.tasks import DetectionModel
 from ultralytics.utils import DEFAULT_CFG, LOGGER, RANK
-from ultralytics.utils.plotting import plot_images, plot_labels
+from ultralytics.utils.plotting import plot_horizon_labels, plot_images, plot_labels
 from ultralytics.utils.torch_utils import BLOCKING_TRANSFER_DEVICES, torch_distributed_zero_first, unwrap_model
 
 
@@ -228,7 +228,10 @@ class DetectionTrainer(BaseTrainer):
         ).join()  # complete before epoch-end callbacks read trainer.plots
 
     def plot_training_labels(self):
-        """Plot the class and bounding box label distributions of the training dataset."""
+        """Plot the class and bounding box label distributions of the training dataset, or its horizon lines."""
+        if getattr(self.args, "horizon", False):
+            plot_horizon_labels(self.train_loader.dataset.labels, save_dir=self.save_dir, on_plot=self.on_plot)
+            return
         boxes = np.concatenate([lb["bboxes"] for lb in self.train_loader.dataset.labels], 0)
         cls = np.concatenate([lb["cls"] for lb in self.train_loader.dataset.labels], 0)
         plot_labels(boxes, cls.squeeze(), names=self.data["names"], save_dir=self.save_dir, on_plot=self.on_plot)

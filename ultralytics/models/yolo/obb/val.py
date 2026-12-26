@@ -84,9 +84,11 @@ class OBBValidator(DetectionValidator):
         if self.metrics.horizon is None:
             return super()._process_batch(preds, batch)
         target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
+        ious = line_iou(target, pred, batch["ori_shape"])
+        batch["iou"] = ious[0]  # for the confusion matrix
         return {
             k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
-            for k, iou in zip(("tp", "tp_height", "tp_tilt"), line_iou(target, pred, batch["ori_shape"]))
+            for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
         }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:

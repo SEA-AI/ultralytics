@@ -40,6 +40,10 @@ keywords: ultralytics, plotting, utilities, documentation, data visualization, a
 
 <br><br><hr><br>
 
+## ::: ultralytics.utils.plotting.plot_horizon_labels
+
+<br><br><hr><br>
+
 ## ::: ultralytics.utils.plotting._obb_crops
 
 <br><br><hr><br>

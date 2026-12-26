@@ -806,6 +806,61 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         on_plot(fname)
 
 
+def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot=None):
+    """Plot the lines, heights and tilts of horizon labels, and the image sizes.
+
+    Args:
+        labels (list[dict[str, Any]]): Dataset labels with the image 'shape' and the normalized corners in 'segments'.
+        save_dir (Path, optional): Directory to save the plot.
+        on_plot (Callable, optional): Function to call after plot is saved.
+    """
+    fname = Path(save_dir) / "labels.jpg"
+    LOGGER.info(f"Plotting labels to {fname}...")
+    chart, color = Plots(1600, 1600), Plots.palette[0]
+    size = np.array([lb["shape"][::-1] for lb in labels for _ in lb["segments"]], dtype=np.float32).reshape(-1, 1, 2)
+    corners = np.array([s for lb in labels for s in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
+    ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
+    dx, dy = (ends[:, 1] - ends[:, 0]).T
+    slope = dy / np.where(dx == 0, 1e-6, dx)
+    width, height = size[:, 0].T
+    left = 1 - (ends[:, 0, 1] - ends[:, 0, 0] * slope) / height  # from the bottom edge, as a share of the image height
+    right = left - slope * width / height
+    n = len(ends)
+
+    chart.panel("Horizon lines", f"Height from the bottom edge   ·   {min(n, 500):,} of {n:,}", (8, 8, 784, 784))
+    project = chart.axes((110, 136, 610, 570), (0, 1), (0, 1))
+    for i in np.linspace(0, n - 1, min(n, 500)).astype(int):
+        x = np.linspace(0, 1, 100)
+        y = left[i] + (right[i] - left[i]) * x
+        inside = (y >= 0) & (y <= 1)
+        if inside.sum() > 1:
+            chart.line(project(x[inside], y[inside])[[0, -1]], Plots.tint(color, 0.5 if n > 100 else 1))
+
+    limit = max(5, math.ceil(np.abs(np.degrees(np.arctan(slope))).max(initial=0)))
+    for x0, y0, title, subtitle, values, lim in (
+        (808, 8, "Horizon height", "In the image center, 0 is the bottom edge", (left + right) / 2, (0, 1)),
+        (8, 808, "Horizon tilt", "Degrees, positive is clockwise", np.degrees(np.arctan(slope)), (-limit, limit)),
+    ):
+        hist = np.histogram(values, bins=50, range=lim)[0]
+        chart.panel(title, subtitle, (x0, y0, 784, 784))
+        chart.axes((x0 + 102, y0 + 128, 610, 570), lim, (0, hist.max(initial=1)))
+        for i in hist.nonzero()[0]:
+            h = 570 * hist[i] / hist.max()
+            chart.rect(x0 + 102 + i * 12.2, y0 + 698 - h, 11.2, h, color)
+
+    shapes, counts = np.unique([lb["shape"][::-1] for lb in labels], axis=0, return_counts=True)
+    order = counts.argsort()[::-1][:10]
+    chart.panel("Image sizes", f"Images {len(labels):,}   ·   Sizes {len(shapes):,}", (808, 808, 784, 784))
+    for i, j in enumerate(order):
+        y, w = 975 + i * 60, 380 * counts[j] / counts.max()
+        chart.text(1030, y, "{} × {}".format(*shapes[j]), 21, "end")
+        chart.rect(1045, y - 18, max(w, 2), 36, color, 7 if w > 14 else 0)
+        chart.text(1060 + w, y, f"{counts[j]:,}", 21, "start")
+    chart.image.save(fname, quality=92)
+    if on_plot:
+        on_plot(fname)
+
+
 def _obb_crops(im: np.ndarray, boxes: np.ndarray) -> list[np.ndarray]:
     """Warp oriented boxes upright."""
     p = np.asarray(boxes, dtype=np.float32).reshape(-1, 4, 2)
