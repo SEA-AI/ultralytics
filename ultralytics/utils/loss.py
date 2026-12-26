@@ -1280,10 +1280,10 @@ class E2EDetectLoss:
 
 
 class HorizonLoss:
-    """Criterion class for the trust and distance maps of the HorizonOBB head."""
+    """Criterion class for the trust and distance maps of the HorizonLine head."""
 
     def __init__(self, model: torch.nn.Module):
-        """Initialize HorizonLoss with a model that ends in a HorizonOBB head; model must be de-paralleled."""
+        """Initialize HorizonLoss with a model that ends in a HorizonLine head; model must be de-paralleled."""
         self.head = model.model[-1]
 
     def __call__(self, preds: Any, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:

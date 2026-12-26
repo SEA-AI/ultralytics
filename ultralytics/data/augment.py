@@ -1077,7 +1077,7 @@ class RandomPerspective(BaseTransform):
         perspective (float): Perspective distortion factor.
         size (tuple[int, int] | None): Output size (width, height). If None, uses the input image size.
         preserve_obb (bool): Whether to preserve oriented-box direction when segments cross image boundaries.
-        line (bool): Whether to keep the line through the center of oriented boxes that cross image boundaries.
+        preserve_line (bool): Whether to keep the line through the center of oriented boxes that cross image boundaries.
 
     Methods:
         get_params: Compute affine transformation matrix and related parameters.
@@ -1109,7 +1109,7 @@ class RandomPerspective(BaseTransform):
         size: tuple[int, int] | None = None,
         fill_value: int = 114,
         preserve_obb: bool = False,
-        line: bool = False,
+        preserve_line: bool = False,
     ):
         """Initialize RandomPerspective object with transformation parameters.
 
@@ -1126,7 +1126,7 @@ class RandomPerspective(BaseTransform):
             size (tuple[int, int] | None): Output size (width, height). If None, uses the input image size.
             fill_value (int): Value to use for filling the border. Default is 114.
             preserve_obb (bool): Preserve oriented-box direction when transformed segments cross image boundaries.
-            line (bool): Keep the line through the center of oriented boxes that cross image boundaries.
+            preserve_line (bool): Keep the line through the center of oriented boxes that cross image boundaries.
         """
         self.degrees = degrees
         self.translate = translate
@@ -1136,7 +1136,7 @@ class RandomPerspective(BaseTransform):
         self.size = size
         self.fill_value = fill_value
         self.preserve_obb = preserve_obb
-        self.line = line
+        self.preserve_line = preserve_line
 
     def _compute_affine_matrix(self, img: np.ndarray, size: tuple[int, int]) -> tuple[np.ndarray, float]:
         """Compute the affine transformation matrix without applying it.
@@ -1259,7 +1259,7 @@ class RandomPerspective(BaseTransform):
             keypoints = self.apply_keypoints(keypoints, M, params["size"])
         new_instances = Instances(bboxes, segments, keypoints, bbox_format="xyxy", normalized=False)
         # Clip
-        new_instances.clip(*params["size"], preserve_obb=self.preserve_obb, line=self.line)
+        new_instances.clip(*params["size"], preserve_obb=self.preserve_obb, preserve_line=self.preserve_line)
 
         # Filter instances
         instances.scale(scale_w=scale, scale_h=scale, bbox_only=True)
@@ -2994,7 +2994,7 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
         size=(imgsz, imgsz),
         fill_value=hyp.fill_value,
         preserve_obb=getattr(dataset, "use_obb", False),
-        line=hyp.horizon,
+        preserve_line=hyp.horizon,
     )
 
     pre_transform = Compose([image, mosaic, affine])

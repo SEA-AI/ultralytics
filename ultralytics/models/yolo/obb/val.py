@@ -77,23 +77,23 @@ class OBBValidator(DetectionValidator):
         """Preprocess a batch of images, and keep their input size and camera type for the horizon metrics."""
         im = batch["img"]
         self.input_shape = im.shape[2:]
-        if self.metrics.horizon is not None:  # thermal images have equal channels
-            self.camera = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
+        if self.metrics.horizon_ap is not None:  # thermal images have equal channels
+            self.is_rgb = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
         return super().preprocess(batch)
 
     def get_desc(self) -> str:
         """Return a formatted string summarizing class metrics of YOLO model."""
-        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon or ())
+        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon_ap or ())
 
     def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
         """Return the correct prediction matrix, matched by Line IoU if horizon metrics are on."""
-        if self.metrics.horizon is None:
+        if self.metrics.horizon_ap is None:
             return super()._process_batch(preds, batch)
         target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
         ious = line_iou(target, pred, batch["ori_shape"])
         batch["iou"] = ious[0]  # for the confusion matrix
         self.ious.append(ious[0].max().item() if ious[0].numel() else float(not len(target)))  # 0 if missed
-        camera = float(self.camera[batch["im_file"]])  # 0 is thermal, 1 is RGB
+        camera = float(self.is_rgb[batch["im_file"]])  # 0 is thermal, 1 is RGB
         tp = {
             k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
             for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
@@ -114,11 +114,13 @@ class OBBValidator(DetectionValidator):
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
         raw = preds[0] if isinstance(preds, (list, tuple)) else preds
-        self.maps = preds[1] if isinstance(preds, (list, tuple)) and isinstance(preds[1], torch.Tensor) else None
+        self.horizon_maps = (
+            preds[1] if isinstance(preds, (list, tuple)) and isinstance(preds[1], torch.Tensor) else None
+        )
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
-        if self.metrics.horizon is None:
+        if self.metrics.horizon_ap is None:
             return preds
         raw = raw if self.end2end else raw.transpose(-1, -2)
         preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
@@ -143,9 +145,9 @@ class OBBValidator(DetectionValidator):
                 pred = {**preds[i], "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
                 target = batch["bboxes"][batch["batch_idx"] == i] * box.new_tensor([w / side, h / side] * 2 + [1])
                 cells = None
-                if self.maps is not None:  # cells outside the image have no trust
-                    pad = [n * self.maps.shape[-1] // w for n in (side - w, side - h)]
-                    cells = F.pad(self.maps[i], (0, pad[0], 0, pad[1]), value=-20).cpu().numpy()
+                if self.horizon_maps is not None:  # cells outside the image have no trust
+                    pad = [n * self.horizon_maps.shape[-1] // w for n in (side - w, side - h)]
+                    cells = F.pad(self.horizon_maps[i], (0, pad[0], 0, pad[1]), value=-20).cpu().numpy()
                 self.worst.append((iou, batch["im_file"][i], im, pred, target, cells))
                 self.worst = sorted(self.worst, key=lambda x: x[0])[:16]
 
@@ -155,7 +157,7 @@ class OBBValidator(DetectionValidator):
             _, files, ims, preds, targets, cells = zip(*self.worst)
             targets = torch.cat([F.pad(t, (1, 0), value=i) for i, t in enumerate(targets)])  # batch index first
             batch = {"img": torch.stack(ims), "im_file": files, "targets": targets}
-            self.maps = None if self.maps is None else cells
+            self.horizon_maps = None if self.horizon_maps is None else cells
             self.plot_predictions(batch, list(preds), "_worst")
         super().finalize_metrics()
 
@@ -197,8 +199,8 @@ class OBBValidator(DetectionValidator):
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
         if "targets" in batch:
             batched_preds["targets"] = batch["targets"]
-        if self.metrics.horizon is not None:
-            batched_preds["maps"] = self.maps
+        if self.metrics.horizon_ap is not None:
+            batched_preds["horizon_maps"] = self.horizon_maps
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,
