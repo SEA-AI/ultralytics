@@ -1921,7 +1921,7 @@ def test_horizon_top_conf_index():
 
 
 def test_line_iou():
-    """Line IoU, vertical error and roll must match hand-computed values, whatever the box length, order and direction."""
+    """Line IoU, and its height and tilt parts, must match hand-computed values for any box length and direction."""
     from ultralytics.utils.metrics import line_iou
 
     target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
@@ -1935,11 +1935,12 @@ def test_line_iou():
             [320.0, 256.0, 640.0, 20.0, np.pi - np.pi / 4],  # 45 degrees of roll the other way
         ]
     )
-    iou, vertical, roll = line_iou(target, preds, (512, 640))
+    iou, height, tilt = line_iou(target, preds, (512, 640))
     assert torch.allclose(iou[0, :4], torch.tensor([1.0, 1.0, 0.5, 0.0]), atol=1e-4)
     assert iou[0, 4] == iou[0, 5] < 0.05
-    assert torch.allclose(vertical, torch.tensor([[0.0, 0.0, 1.0, 10.0, 0.0, 0.0]]), atol=1e-3)
-    assert torch.allclose(roll, torch.tensor([[0.0, 0.0, 0.0, 0.0, 45.0, 45.0]]), atol=1e-3)
+    assert torch.allclose(height, torch.tensor([[1.0, 1.0, 0.5, 0.0, 1.0, 1.0]]), atol=1e-4)
+    assert torch.allclose(tilt[0, :4], torch.ones(4), atol=1e-4)
+    assert torch.equal(tilt[0, 4:], iou[0, 4:])
 
 
 def test_horizon_fill_value():
@@ -1953,15 +1954,16 @@ def test_horizon_fill_value():
 
 
 def test_horizon_metrics():
-    """A missed horizon must fail every Line IoU threshold, and be left out of the percentiles."""
+    """A missed horizon must fail every Line IoU threshold, and height and tilt must be scored apart."""
     from ultralytics.utils.metrics import OBBMetrics
 
     metrics = OBBMetrics({0: "horizon"}, horizon=True)
-    errors = np.array([[1.0, 0.0, 0.0], [0.72, 4.0, 1.0], [0.0, np.inf, np.inf], [0.4, 4.0, 1.0]])
+    ious = np.array([[1.0, 1.0, 1.0], [0.72, 0.72, 1.0], [0.0, 0.0, 0.0], [0.4, 1.0, 0.4]])
     metrics.stats = {k: [np.zeros((0, 10)) if k == "tp" else np.zeros(0)] for k in metrics.stats}
-    metrics.stats["horizon"] = [errors]
+    metrics.stats["horizon"] = [ious]
     metrics.process()
-    assert metrics.horizon == pytest.approx({"IoU50-95": 1.5 / 4, "VertErr95": 4.0, "Roll95": 1.0, "Missed": 25.0})
+    expected = {"IoU50-95": 1.5 / 4, "IoU50": 2 / 4, "Height50-95": 2.5 / 4, "Tilt50-95": 2 / 4}
+    assert metrics.horizon == pytest.approx(expected)
 
 
 def test_horizon_val():

@@ -350,7 +350,7 @@ def probiou(
 def line_iou(
     obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int], thickness: float = 0.03
 ) -> tuple[torch.Tensor, ...]:
-    """Calculate the Line IoU, vertical error and roll error between the long axes of oriented boxes.
+    """Calculate the Line IoU between the long axes of oriented boxes, also for the height and the tilt alone.
 
     Both lines are extended to the left and right image borders and given a thickness. The Line IoU is the vertical
     overlap divided by the union of the two bands, averaged over the image columns.
@@ -363,8 +363,8 @@ def line_iou(
 
     Returns:
         iou (torch.Tensor): Line IoUs of shape (N, M), from 0 to 1.
-        vertical (torch.Tensor): Vertical distances at the center column, of shape (N, M), in % of the image height.
-        roll (torch.Tensor): Angles of shape (N, M), from 0 to 90 degrees.
+        height (torch.Tensor): Line IoUs if the tilt were perfect, of shape (N, M).
+        tilt (torch.Tensor): Line IoUs if the height at the center column were perfect, of shape (N, M).
 
     References:
         https://arxiv.org/abs/2203.10350
@@ -373,15 +373,17 @@ def line_iou(
     cols = torch.linspace(0, w, 65, device=obb1.device)  # index 32 is the center column
 
     def line(obb):
-        """Return the height of the line at each column as a fraction of the image height, and its angle."""
+        """Return the height of the line at each column, as a fraction of the image height."""
         r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
-        return (obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None]) / h, r
+        return (obb[:, 1:2] + (cols - obb[:, :1]) * r.tan()[:, None]) / h
 
-    (y1, r1), (y2, r2) = line(obb1), line(obb2)
-    dist = (y1[:, None] - y2[None]).abs()
-    iou = ((thickness - dist).clamp(min=0) / (thickness + dist)).mean(-1)
-    roll = (r1[:, None] - r2[None]).abs() % math.pi
-    return iou, dist[..., 32] * 100, torch.minimum(roll, math.pi - roll) * (180 / math.pi)
+    def iou(dist):
+        """Return the IoU of two bands at these distances, averaged over the columns."""
+        return ((thickness - dist.abs()).clamp(min=0) / (thickness + dist.abs())).mean(-1)
+
+    dist = line(obb1)[:, None] - line(obb2)[None]
+    center = dist[..., 32:33]
+    return iou(dist), iou(center), iou(dist - center)
 
 
 def batch_probiou(obb1: torch.Tensor | np.ndarray, obb2: torch.Tensor | np.ndarray, eps: float = 1e-7) -> torch.Tensor:
@@ -1560,10 +1562,10 @@ class OBBMetrics(DetMetrics):
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
         horizon (dict[str, float] | None): Horizon metrics over images with a horizon label, or None if they are off.
-            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95. It is an average
-            recall: confidence and false horizons don't affect it. VertErr95 and Roll95 are the 95th-percentile vertical
-            error (% of the image height) and roll error (degrees) of the horizons found. Missed is the percentage
-            without a box of at least `HORIZON_CONF`, which fail every threshold.
+            IoU50-95 is the share of images that pass a Line IoU threshold, averaged from 0.50 to 0.95, and IoU50 the
+            share at 0.50 (COCO's average recall with one detection). Height50-95 and Tilt50-95 are IoU50-95 if the tilt
+            or the height were perfect. Images without a box of at least `HORIZON_CONF` fail every threshold. Confidence
+            and false horizons don't affect the scores.
     """
 
     HORIZON_CONF = 0.05  # validation keeps boxes down to 0.001, which would hide missed horizons
@@ -1579,19 +1581,17 @@ class OBBMetrics(DetMetrics):
             horizon (bool): Whether to report horizon metrics and use IoU50-95 as fitness.
         """
         DetMetrics.__init__(self, names, iouv)
-        self.horizon = dict.fromkeys(("IoU50-95", "VertErr95", "Roll95", "Missed"), 0.0) if horizon else None
+        self.horizon = dict.fromkeys(("IoU50-95", "IoU50", "Height50-95", "Tilt50-95"), 0.0) if horizon else None
         if horizon:
             self.stats["horizon"] = []
 
     def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
-        """Process OBB metrics and summarize the horizon errors, see `DetMetrics.process`."""
+        """Process OBB metrics and summarize the horizon Line IoUs, see `DetMetrics.process`."""
         stats = super().process(save_dir, plot, on_plot)
         if self.horizon is not None and len(stats["horizon"]):
-            iou, *errors = stats["horizon"].T  # a missed horizon has zero IoU and infinite errors
-            found = np.isfinite(errors[0])
-            ap = (iou[:, None] >= np.linspace(0.5, 0.95, 10)).mean()
-            p95 = [np.percentile(x[found], 95) if found.any() else np.nan for x in errors]
-            self.horizon = dict(zip(self.horizon, map(float, (ap, *p95, 100 * (1 - found.mean())))))
+            passed = (stats["horizon"][..., None] >= np.linspace(0.5, 0.95, 10)).mean(0)  # line, height, tilt x 10
+            line, height, tilt = passed.mean(1)
+            self.horizon = dict(zip(self.horizon, map(float, (line, passed[0, 0], height, tilt))))
         return stats
 
     @property
