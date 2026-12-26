@@ -126,7 +126,7 @@ class _RepeatSampler:
 
     def __iter__(self) -> Iterator:
         """Iterate over the sampler indefinitely, giving a distributed sampler the next epoch on each pass."""
-        sampler = self.sampler.sampler  # BatchSampler wraps the index sampler
+        sampler = getattr(self.sampler, "sampler", None)  # BatchSampler wraps the index sampler, a batch list does not
         for epoch in count(getattr(sampler, "epoch", 0)):  # workers draw the next pass before the trainer's set_epoch
             if hasattr(sampler, "set_epoch"):
                 sampler.set_epoch(epoch)
@@ -389,6 +389,9 @@ def build_dataloader(
         >>> dataloader = build_dataloader(dataset, batch=16, workers=4, shuffle=True)
     """
     dataset_len = len(dataset)
+    native = getattr(dataset, "native_batches", None)  # batches of varying size
+    if native and rank != -1:
+        raise NotImplementedError("'val_native=True' is not supported in distributed training.")
     batch = min(batch, dataset_len)
     seed = torch.initial_seed() - RANK - 1
     sampler = (
@@ -401,6 +404,7 @@ def build_dataloader(
     samples = len(sampler) if sampler is not None else dataset_len
     drop_last = drop_last and samples > batch > 0 and samples % batch != 0
     batches = (samples // batch if drop_last else math.ceil(samples / batch)) if batch else 0
+    batches = len(native) if native else batches
     device_type = getattr(device, "type", str(device).split(":")[0])
     nd = get_torch_device_backend(device).device_count() if device_type not in {"cpu", "mps"} else 0
     # Do not create more worker processes than final loader batches. Single-batch loaders run in-process to avoid
@@ -414,10 +418,17 @@ def build_dataloader(
     )
     return InfiniteDataLoader(
         dataset=dataset,
-        batch_size=batch,
-        shuffle=shuffle and sampler is None,
+        **(
+            {"batch_sampler": native}
+            if native
+            else {
+                "batch_size": batch,
+                "shuffle": shuffle and sampler is None,
+                "sampler": sampler,
+                "drop_last": drop_last,
+            }
+        ),
         num_workers=nw,
-        sampler=sampler,
         prefetch_factor=(4 if shuffle else 2) if nw > 0 else None,  # validation holds fewer batches between passes
         # Python 3.14 moved Linux to forkserver, which takes ~1 s to start and re-runs scripts that lack a main guard.
         # The default also counts as unset, because any earlier ThreadPool (e.g. label caching) already locks it in.
@@ -428,7 +439,6 @@ def build_dataloader(
         collate_fn=getattr(dataset, "collate_fn", None),
         worker_init_fn=seed_worker,
         generator=generator,
-        drop_last=drop_last,
         **({"pin_memory_device": pin_memory_device} if pin_memory_device else {}),
     )
 
