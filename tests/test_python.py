@@ -1919,6 +1919,13 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_horizon_val():
+    """The sub-nano horizon model must build from its name and validate."""
+    model = YOLO("yolo26p-horizon-obb.yaml")
+    results = model.val(data="dota8.yaml", imgsz=32, plots=False)
+    assert "metrics/mAP50-95(B)" in results.results_dict
+
+
 @pytest.mark.parametrize("pre_mosaic", [False, True])
 def test_image_steps_before_mosaic(tmp_path, pre_mosaic):
     """Rain and haze must go on each color image before mosaic, and with `pre_mosaic` the Albumentations steps too."""
