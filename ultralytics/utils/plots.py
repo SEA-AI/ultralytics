@@ -130,7 +130,14 @@ class Plots:
         "#1d4ed8",
         "#a16207",
     ]
-    horizon = {"prediction": "#cb0d00", "label": "#ffffff", "all": "#0b1731", "thermal": "#7b9194", "RGB": "#06404c"}
+    horizon = {  # colors of horizon plots
+        "prediction": "#042aff",
+        "raw": "#9dabff",
+        "label": "#cb0d00",
+        "all": "#0b1731",
+        "thermal": "#7b9194",
+        "RGB": "#06404c",
+    }
     ink, muted, grid = "#171717", "#666666", "#eaeaea"
 
     @staticmethod

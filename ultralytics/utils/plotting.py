@@ -971,7 +971,7 @@ def _top_conf_slice(conf, *arrays):
 def horizon_tile(
     im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], caption: str = "", boxes: np.ndarray | None = None
 ):
-    """Draw the label (white) and the prediction (red) of a horizon on an image, over the raw boxes behind it.
+    """Draw the label and the prediction of a horizon on an image, over the raw boxes behind it.
 
     Args:
         im (torch.Tensor): Image of shape (3, H, W), from 0 to 1.
@@ -987,22 +987,20 @@ def horizon_tile(
     scale = min(size[0] / h, size[1] / w)
     im = (im.permute(1, 2, 0).float() * 255).byte().cpu().numpy()
     im = cv2.resize(im, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
-    white, red = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction"))
-    lw = max(round(max(size) / 200), 1)
+    font_size = round(min(0.07 * size[1], 1.8 * size[1] / max(len(caption), 1)))  # the caption fits the tile
+    annotator = Annotator(np.ascontiguousarray(im), font_size=font_size, pil=True, example=caption)
+    label, pred, raw = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction", "raw"))
     if boxes is not None:
-        for i, box in enumerate(ops.xywhr2xyxyxyxy(boxes) * scale, 1):
-            cv2.polylines(im, [box.round().astype(np.int32)], True, red if i == len(boxes) else white, lw // 2 or 1)
-    for line, color in zip(lines, (white, red)):
+        for box in (ops.xywhr2xyxyxyxy(boxes) * scale).round().astype(np.int32):
+            cv2.polylines(annotator.im, [box], True, raw, 1, cv2.LINE_AA)
+    for line, color in zip(lines, (label, pred)):
         if np.isfinite(line).all():
             left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
-            ends = (0, left), (im.shape[1], right)
-            cv2.line(im, *ends, (0, 0, 0), lw + 2, cv2.LINE_AA)
-            cv2.line(im, *ends, color, lw, cv2.LINE_AA)
+            annotator.line_label(((0, left), (im.shape[1], right)), color=color)
     tile = np.zeros((*size, 3), np.uint8)
     y, x = (size[0] - im.shape[0]) // 2, (size[1] - im.shape[1]) // 2
-    tile[y : y + im.shape[0], x : x + im.shape[1]] = im
-    font_size = round(min(0.07 * size[1], 1.8 * size[1] / max(len(caption), 1)))  # the caption fits the tile
-    annotator = Annotator(np.ascontiguousarray(tile), font_size=font_size, pil=True, example=caption)
+    tile[y : y + im.shape[0], x : x + im.shape[1]] = annotator.im
+    annotator.im = tile
     annotator.text((4, 4), caption, box_color=(0, 0, 0, 128))
     return annotator.im.transpose(2, 0, 1)
 
@@ -1077,7 +1075,7 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
-    if horizon and not class_colors:  # white labels, red predictions
+    if horizon and not class_colors:  # one color for labels, one for predictions
         class_colors = [Plots.horizon["label" if confs is None else "prediction"]]
     custom = colors.parse(class_colors)  # parsed once per mosaic
 
