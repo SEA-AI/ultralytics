@@ -586,8 +586,8 @@ def merge_rbox_lines(boxes: torch.Tensor, conf: torch.Tensor, shape: tuple[int, 
         rounds (int): Number of times to update the line.
 
     Returns:
-        (torch.Tensor): Box of shape (5,) in xywhr format along the merged line, as wide as the image and as
-            thick as the most confident box.
+        (torch.Tensor): Box of shape (5,) in xywhr format along the merged line, as wide as the image and as thick as
+            the most confident box.
     """
     h, w = shape
     boxes, conf = boxes.float(), conf.float()
