@@ -347,6 +347,54 @@ def probiou(
     return iou
 
 
+def line_height(obb: torch.Tensor, x: torch.Tensor) -> torch.Tensor:
+    """Return the heights of the long axes of oriented boxes at the columns x.
+
+    Args:
+        obb (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
+        x (torch.Tensor): Columns of shape (C,), in pixels.
+
+    Returns:
+        (torch.Tensor): Heights of shape (N, C), in pixels.
+    """
+    r = obb[:, 4] + (obb[:, 3] > obb[:, 2]) * (math.pi / 2)
+    return obb[:, 1:2] + (x - obb[:, :1]) * r.tan()[:, None]
+
+
+def line_iou(
+    obb1: torch.Tensor, obb2: torch.Tensor, shape: tuple[int, int], thickness: float = 0.03
+) -> tuple[torch.Tensor, ...]:
+    """Calculate the Line IoU between the long axes of oriented boxes, also for the height and the tilt alone.
+
+    Both lines are extended to the left and right image borders and given a thickness. The Line IoU is the vertical
+    overlap divided by the union of the two bands, averaged over the image columns.
+
+    Args:
+        obb1 (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
+        obb2 (torch.Tensor): Boxes of shape (M, 5) in xywhr format, in pixels.
+        shape (tuple[int, int]): Image height and width.
+        thickness (float): Vertical thickness of the lines, as a fraction of the image height.
+
+    Returns:
+        iou (torch.Tensor): Line IoUs of shape (N, M), from 0 to 1.
+        height (torch.Tensor): Line IoUs if the tilt were perfect, of shape (N, M).
+        tilt (torch.Tensor): Line IoUs if the height at the center column were perfect, of shape (N, M).
+
+    References:
+        https://arxiv.org/abs/2203.10350
+    """
+    h, w = shape
+    cols = torch.linspace(0, w, 65, device=obb1.device)  # index 32 is the center column
+
+    def iou(dist):
+        """Return the IoU of two bands at these distances, averaged over the columns."""
+        return ((thickness - dist.abs()).clamp(min=0) / (thickness + dist.abs())).mean(-1)
+
+    dist = (line_height(obb1, cols)[:, None] - line_height(obb2, cols)[None]) / h
+    center = dist[..., 32:33]
+    return iou(dist), iou(center), iou(dist - center)
+
+
 def batch_probiou(obb1: torch.Tensor | np.ndarray, obb2: torch.Tensor | np.ndarray, eps: float = 1e-7) -> torch.Tensor:
     """Calculate the probabilistic IoU between oriented bounding boxes.
 
@@ -483,7 +531,8 @@ class ConfusionMatrix(DataExportMixin):
                 information. Should contain 'cls', 'conf', and 'bboxes' keys, where 'bboxes' can be Array[N, 4] for
                 regular boxes or Array[N, 5] for OBB with angle.
             batch (dict[str, Any]): Batch dictionary containing ground truth data with 'bboxes' (Array[M, 4]| Array[M,
-                5]) and 'cls' (Array[M]) keys, where M is the number of ground truth objects.
+                5]) and 'cls' (Array[M]) keys, where M is the number of ground truth objects. An optional 'iou'
+                (Array[M, N]) replaces the box IoU.
             conf (float, optional): Confidence threshold for detections.
             iou_thres (float, optional): IoU threshold for matching detections to ground truth, the same criterion as
                 mAP50. This is a matching threshold, not the NMS `iou` argument.
@@ -515,7 +564,7 @@ class ConfusionMatrix(DataExportMixin):
         gt_classes = gt_cls.int().tolist()
         detection_classes = detections["cls"].int().tolist()
         bboxes = detections["bboxes"]
-        iou = box_iou(gt_bboxes, bboxes)
+        iou = batch["iou"][:, keep] if "iou" in batch else box_iou(gt_bboxes, bboxes)
 
         iou = iou.cpu().numpy()
         gt_match = np.full(len(gt_classes), -1)
@@ -1522,16 +1571,47 @@ class OBBMetrics(DetMetrics):
             target classes, and target images.
         nt_per_class (np.ndarray): Number of targets per class.
         nt_per_image (np.ndarray): Number of images containing each class.
+        horizon (dict[str, float] | None): mAP50-95 of the horizon if the tilt (Height50-95) or the height (Tilt50-95)
+            of every line were perfect, or None if horizon metrics are off.
     """
 
-    def __init__(self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None) -> None:
+    def __init__(
+        self, names: dict[int, str] | None = None, iouv: torch.Tensor | None = None, horizon: bool = False
+    ) -> None:
         """Initialize an OBBMetrics instance with class names.
 
         Args:
             names (dict[int, str], optional): Dictionary of class names.
             iouv (torch.Tensor, optional): The validator's IoU thresholds, used to name the metric keys.
+            horizon (bool): Whether to report horizon metrics.
         """
         DetMetrics.__init__(self, names, iouv)
+        self.horizon = {"Height50-95": 0.0, "Tilt50-95": 0.0} if horizon else None
+        if horizon:
+            self._ap_fields = (("Horizon", "tp", "box"),)  # names end in (H)
+            self.stats.update(tp_height=[], tp_tilt=[])
+
+    def process(self, save_dir: Path = Path("."), plot: bool = False, on_plot=None) -> dict[str, np.ndarray]:
+        """Process OBB metrics, and those of the horizon if they are on, see `DetMetrics.process`."""
+        stats = super().process(save_dir, plot, on_plot)
+        if self.horizon is not None and stats:
+            for name, key in zip(self.horizon, ("tp_height", "tp_tilt")):
+                ap = ap_per_class(stats[key], stats["conf"], stats["pred_cls"], stats["target_cls"])[5]
+                self.horizon[name] = float(ap.mean()) if len(ap) else 0.0
+        return stats
+
+    @property
+    def keys(self) -> list[str]:
+        """Return a list of keys for accessing specific metrics."""
+        return super().keys + [f"metrics/{k}(H)" for k in self.horizon or ()]
+
+    def mean_results(self) -> list[float]:
+        """Return mean precision, recall, mAP50, mAP50-95, and the horizon metrics if they are on."""
+        return super().mean_results() + list((self.horizon or {}).values())
+
+    def class_result(self, i: int) -> tuple[float, ...]:
+        """Return the box results of a class, and the horizon metrics of all classes if they are on."""
+        return super().class_result(i) + tuple((self.horizon or {}).values())
 
 
 class SemanticMetrics(SimpleClass, DataExportMixin):
