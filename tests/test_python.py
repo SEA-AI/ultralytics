@@ -2004,15 +2004,14 @@ def test_horizon_curves(tmp_path, cameras, curves):
 
 def test_plot_horizon_labels(tmp_path):
     """Horizon labels must be plotted as lines, also for a dataset without any."""
-    from ultralytics.utils.plotting import plot_horizon_labels
+    from ultralytics.utils.plotting import plot_labels
 
     corners = np.array([[0.0, 0.4], [1.0, 0.5], [1.0, 0.6], [0.0, 0.5]], dtype=np.float32)
-    for i, segments in enumerate(([corners], [])):
-        (tmp_path / str(i)).mkdir()
-        plot_horizon_labels(
-            [{"im_file": SOURCE, "shape": (512, 640), "segments": segments}], save_dir=tmp_path / str(i)
-        )
-        assert (tmp_path / str(i) / "labels.jpg").exists()
+    for n in (0, 1):
+        (tmp_path / str(n)).mkdir()
+        boxes, horizons = np.full((n, 4), 0.5), [{"shape": (512, 640), "segments": [corners] * n}]
+        plot_labels(boxes, np.zeros(n), {0: "horizon"}, tmp_path / str(n), horizons=horizons)
+        assert (tmp_path / str(n) / "labels.jpg").exists()
 
 
 def test_merge_horizons():

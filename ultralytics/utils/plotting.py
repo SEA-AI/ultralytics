@@ -8,7 +8,6 @@ import math
 import re
 from collections.abc import Callable
 from functools import lru_cache
-from multiprocessing.pool import ThreadPool
 from pathlib import Path
 from typing import Any
 
@@ -17,7 +16,7 @@ import numpy as np
 import torch
 from PIL import Image
 
-from ultralytics.utils import IS_JUPYTER, LOGGER, NUM_THREADS, TryExcept, ops, threaded
+from ultralytics.utils import IS_JUPYTER, LOGGER, TryExcept, ops, threaded
 from ultralytics.utils.checks import FONT, is_ascii
 from ultralytics.utils.files import increment_path
 from ultralytics.utils.plots import Plots, _font, _font_name, _image_draw, _rtl
@@ -752,7 +751,7 @@ class Annotator:
 
 
 @TryExcept()
-def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path(""), on_plot=None):
+def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path(""), on_plot=None, horizons=None):
     """Plot training labels including class histograms and box statistics.
 
     Args:
@@ -762,6 +761,8 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
             when there are fewer than 30 classes present.
         save_dir (Path, optional): Directory to save the plot.
         on_plot (Callable, optional): Function to call after plot is saved.
+        horizons (list[dict[str, Any]], optional): Dataset labels with the image 'shape' and the normalized corners in
+            'segments', to plot horizon lines and tilts instead of box shapes and sizes.
     """
     fname = Path(save_dir) / "labels.jpg"
     LOGGER.info(f"Plotting labels to {fname}...")
@@ -785,94 +786,37 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
             chart.text(x, 653, Plots.shorten(names[i], (10, 7)), 19, "end", angle=60)
         elif j % stride == 0:
             chart.text(x, 662, i, 19)
-    chart.panel("Box shapes", f"Centered sample   ·   {min(len(cls), 500):,} of {len(cls):,}", (808, 8, 784, 784))
-    for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
-        chart.draw.rectangle(
-            (1200 - w, 452 - h, 1200 + w, 452 + h), outline=colors(i), width=1 if len(cls) > 100 else 2
-        )
-    for left, title, subtitle, (x, y) in (
-        (110, "Box centers", "Normalized x and y coordinates", (0, 1)),
-        (910, "Box sizes", "Normalized width and height", (2, 3)),
+    sample = f"{min(len(cls), 500):,} of {len(cls):,}"
+    sizes = "Box sizes", "Normalized width and height", boxes[:, 2:4], (0, 1)
+    if horizons is None:
+        chart.panel("Box shapes", f"Centered sample   ·   {sample}", (808, 8, 784, 784))
+        for i, (w, h) in zip(cls, boxes[:500, 2:4] * 305):
+            chart.draw.rectangle(
+                (1200 - w, 452 - h, 1200 + w, 452 + h), outline=colors(i), width=1 if len(cls) > 100 else 2
+            )
+    else:
+        chart.panel("Horizon lines", f"As in the image   ·   {sample}", (808, 8, 784, 784))
+        size = np.array([lb["shape"][::-1] for lb in horizons for _ in lb["segments"]]).reshape(-1, 1, 2)
+        corners = np.array([x for lb in horizons for x in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
+        ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
+        for line in (ends / size)[:500] * 610 + (895, 147):
+            chart.line(line, colors(0))
+        dx, dy = (ends[:, 1] - ends[:, 0]).T
+        tilt = np.degrees(np.arctan(dy / np.where(dx == 0, 1e-6, dx)))
+        limit = math.ceil(np.abs(tilt).max(initial=1))
+        sizes = "Horizon tilt", "Degrees and normalized y coordinate", np.stack((tilt, boxes[:, 1]), 1), (-limit, limit)
+    for left, (title, subtitle, values, lim) in (
+        (110, ("Box centers", "Normalized x and y coordinates", boxes[:, :2], (0, 1))),
+        (910, sizes),
     ):
         chart.panel(title, subtitle, (left - 102, 808, 784, 784))
-        chart.axes((left, 936, 610, 610), (0, 1), (0, 1))
-        hist = np.histogram2d(*boxes[:1000000, [x, y]].T, bins=50, range=((0, 1), (0, 1)))[0]
+        chart.axes((left, 936, 610, 610), lim, (0, 1))
+        hist = np.histogram2d(*values[:1000000].T, bins=50, range=(lim, (0, 1)))[0]
         peak = hist.max()
         for i, j in zip(*hist.nonzero()):
             chart.rect(
                 left + i * 12.2, 936 + (49 - j) * 12.2, 12.2, 12.2, Plots.tint(Plots.palette[0], hist[i, j] / peak)
             )
-    chart.image.save(fname, quality=92)
-    if on_plot:
-        on_plot(fname)
-
-
-def plot_horizon_labels(labels: list[dict[str, Any]], save_dir=Path(""), on_plot=None):
-    """Plot the lines, heights and tilts of horizon labels for thermal and RGB images, and the image sizes.
-
-    At most 2,000 labels are drawn, because their images are read to tell thermal from RGB.
-
-    Args:
-        labels (list[dict[str, Any]]): Dataset labels with the 'im_file', the image 'shape' and the normalized corners in 'segments'.
-        save_dir (Path, optional): Directory to save the plot.
-        on_plot (Callable, optional): Function to call after plot is saved.
-    """
-    fname = Path(save_dir) / "labels.jpg"
-    LOGGER.info(f"Plotting labels to {fname}...")
-    chart, color = Plots(1600, 1600), Plots.horizon["all"]
-    size = np.array([lb["shape"][::-1] for lb in labels for _ in lb["segments"]], dtype=np.float32).reshape(-1, 1, 2)
-    corners = np.array([s for lb in labels for s in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
-    ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
-    dx, dy = (ends[:, 1] - ends[:, 0]).T
-    slope = dy / np.where(dx == 0, 1e-6, dx)
-    width, height = size[:, 0].T
-    left = 1 - (ends[:, 0, 1] - ends[:, 0, 0] * slope) / height  # from the bottom edge, as a share of the image height
-    right = left - slope * width / height
-    n = len(ends)
-    files = [lb["im_file"] for lb in labels for _ in lb["segments"]]
-    sample = np.linspace(0, n - 1, min(n, 2000)).astype(int)
-
-    def is_rgb(i):
-        """Return whether the channels of an image differ."""
-        im = cv2.imread(files[i])  # 8 bits, 3 channels
-        return im is not None and bool((im != im[..., :1]).any())
-
-    with ThreadPool(NUM_THREADS) as pool:
-        rgb = np.array(pool.map(is_rgb, sample), dtype=bool)
-    cameras = [(k, sample[rgb == (k == "RGB")]) for k in ("thermal", "RGB")]
-    cameras = [(f"{k} {len(i):,}", Plots.horizon[k], i) for k, i in cameras if len(i)]
-
-    chart.panel("Horizon lines", "   ·   ".join(k for k, _, _ in cameras), (8, 8, 784, 784))
-    project = chart.axes((110, 136, 610, 570), (0, 1), (0, 1))
-    x = np.linspace(0, 1, 100)
-    for i, camera in sorted((i, camera) for _, camera, index in cameras for i in index[:: max(len(sample) // 500, 1)]):
-        y = left[i] + (right[i] - left[i]) * x
-        inside = (y >= 0) & (y <= 1)
-        if inside.sum() > 1:
-            chart.line(project(x[inside], y[inside])[[0, -1]], camera)
-
-    limit = max(5, math.ceil(np.abs(np.degrees(np.arctan(slope))).max(initial=0)))
-    for x0, y0, title, subtitle, values, lim in (
-        (808, 8, "Horizon height", "% of images, 0 is the bottom edge", (left + right) / 2, (0, 1)),
-        (8, 808, "Horizon tilt", "% of images, degrees", np.degrees(np.arctan(slope)), (-limit, limit)),
-    ):
-        hists = [np.histogram(values[index], bins=25, range=lim)[0] / len(index) * 100 for _, _, index in cameras]
-        top = max((hist.max() for hist in hists), default=1)
-        chart.panel(title, subtitle, (x0, y0, 784, 784))
-        chart.axes((x0 + 102, y0 + 128, 610, 570), lim, (0, top))
-        for j, (hist, (_, camera, _)) in enumerate(zip(hists, cameras)):
-            for i in hist.nonzero()[0]:
-                h = 570 * hist[i] / top
-                chart.rect(x0 + 102 + i * 24.4 + j * 11.2, y0 + 698 - h, 11.2, h, camera)
-
-    shapes, counts = np.unique([lb["shape"][::-1] for lb in labels], axis=0, return_counts=True)
-    order = counts.argsort()[::-1][:10]
-    chart.panel("Image sizes", f"Images {len(labels):,}   ·   Sizes {len(shapes):,}", (808, 808, 784, 784))
-    for i, j in enumerate(order):
-        y, w = 975 + i * 60, 380 * counts[j] / counts.max()
-        chart.text(1030, y, "{} × {}".format(*shapes[j]), 21, "end")
-        chart.rect(1045, y - 18, max(w, 2), 36, color, 7 if w > 14 else 0)
-        chart.text(1060 + w, y, f"{counts[j]:,}", 21, "start")
     chart.image.save(fname, quality=92)
     if on_plot:
         on_plot(fname)
@@ -1021,7 +965,18 @@ def plot_images(
     """
     images = np.zeros((0, 3, 640, 640), dtype=np.float32) if images is None else images
     labels = labels.copy()
-    for k in ("cls", "bboxes", "conf", "masks", "keypoints", "batch_idx", "images", "semantic_mask", "depth", "targets"):
+    for k in (
+        "cls",
+        "bboxes",
+        "conf",
+        "masks",
+        "keypoints",
+        "batch_idx",
+        "images",
+        "semantic_mask",
+        "depth",
+        "targets",
+    ):
         if k not in labels:
             continue
         if k == "cls" and labels[k].ndim == 2:
