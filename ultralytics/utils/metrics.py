@@ -861,8 +861,10 @@ def _plot_curve(x, ys, names, xlabel, ylabel, file, on_plot, ap=None, total=None
         for y, (_, color) in zip(ys, entries):
             points = project(x, y)
             if color == Plots.horizon["RGB"]:  # dashed, to tell it from the aggregate
-                for dash in np.array_split(points, 60)[::2]:
-                    chart.line(dash, color, 3)
+                length = np.append(0, np.hypot(*np.diff(points, axis=0).T).cumsum())
+                for start in np.arange(0, length[-1], 20):  # 12 px dashes, 8 px gaps
+                    at = np.unique([start, *length[(length > start) & (length < start + 12)], start + 12])
+                    chart.line(np.stack([np.interp(at, length, v) for v in np.transpose(points)], 1), color, 3)
             else:
                 chart.line(points, Plots.tint(color, 0.65 if total is None else 1), 2 if total is None else 3)
         chart.line(project(x, mean), top[1], 5)
