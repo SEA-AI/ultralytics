@@ -1078,7 +1078,7 @@ def plot_images(
     # Annotate
     fs = int((h + w) * ns * 0.01)  # font size
     fs = max(fs, 18)  # ensure that the font size is large enough to be easily readable.
-    lw = round(fs / 10) * (1 if targets is None else 2)  # true horizons are half as wide, so that both show
+    lw = round(fs / 10) * (1 if targets is None else 3)  # true horizons are a third as wide, so that both show
     annotator = Annotator(mosaic, line_width=lw, font_size=fs, pil=True, example=str(names))
     for i in range(bs):
         x, y = int(w * (i // ns)), int(h * (i % ns))  # block origin
@@ -1156,7 +1156,7 @@ def plot_images(
         # Plot true horizons on top
         if targets is not None:
             for line in ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, w, h, 1)) + (x, y):
-                cv2.line(annotator.im, *line.astype(int).tolist(), (255, 255, 255), lw // 2)
+                cv2.line(annotator.im, *line.astype(int).tolist(), (255, 255, 255), lw // 3, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):
