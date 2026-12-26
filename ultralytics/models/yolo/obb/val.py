@@ -148,8 +148,8 @@ class OBBValidator(DetectionValidator):
         """Plot the images with the lowest Line IoU, and set the final values of the metrics."""
         if self.worst:
             _, files, ims, preds, targets = zip(*self.worst)
-            idx = torch.cat([t.new_full((len(t),), i) for i, t in enumerate(targets)])
-            batch = {"img": torch.stack(ims), "im_file": files, "batch_idx": idx, "bboxes": torch.cat(targets)}
+            targets = torch.cat([F.pad(t, (1, 0), value=i) for i, t in enumerate(targets)])  # batch index first
+            batch = {"img": torch.stack(ims), "im_file": files, "targets": targets}
             self.plot_predictions(batch, list(preds), "_worst")
         super().finalize_metrics()
 
@@ -189,8 +189,8 @@ class OBBValidator(DetectionValidator):
         keys = preds[0].keys()
         max_det = max_det or self.args.max_det
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
-        if self.metrics.horizon is not None:
-            batched_preds["targets"] = torch.cat([batch["batch_idx"][:, None], batch["bboxes"]], 1)
+        if "targets" in batch:
+            batched_preds["targets"] = batch["targets"]
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,
