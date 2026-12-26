@@ -1105,7 +1105,8 @@ def plot_images(
                 if horizon and is_obb:
                     boxes, classes, conf = _top_conf_slice(conf, boxes, classes, conf)
                 boxes_xyxy = ops.xywhr2xyxyxyxy(boxes) if is_obb else ops.xywh2xyxy(boxes)
-                horizon_lines = ops.xywhr2line(boxes) if horizon and is_obb else None
+                # Horizons are lengthened to run from edge to edge of the tile
+                horizon_lines = ops.xywhr2line(boxes * (1, 1, 99, 99, 1)) if horizon and is_obb else None
                 for j, box in enumerate(boxes_xyxy.astype(np.int64).tolist()):
                     c = classes[j]
                     color = colors(c, True, custom)
@@ -1162,8 +1163,10 @@ def plot_images(
 
         # Plot true horizons on top
         if targets is not None:
-            for line in ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, w, h, 1)) + (x, y):
-                cv2.line(annotator.im, *line.astype(int).tolist(), (255, 255, 255), lw // 3, cv2.LINE_AA)
+            for line in ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1)) + (x, y):
+                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
+                if visible:
+                    cv2.line(annotator.im, *ends, (255, 255, 255), lw // 3, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):
