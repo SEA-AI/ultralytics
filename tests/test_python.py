@@ -1960,7 +1960,7 @@ def test_horizon_val():
 
     validator = OBBValidator(args={"horizon": True})
     shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0)), "im_file": "a"}
-    validator.camera = {"a": False}  # thermal
+    validator.is_rgb = {"a": False}  # thermal
     label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
     short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
     low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
@@ -2135,7 +2135,7 @@ def test_clip_horizon_line():
         np.array([[-50, 0, 250, 26]], dtype=np.float32), corners, bbox_format="xyxy", normalized=False
     )
     instances.add_padding(0, -8)
-    instances.clip(200, 160, preserve_obb=True, line=True)
+    instances.clip(200, 160, preserve_obb=True, preserve_line=True)
     x, y, w, _, angle = xyxyxyxy2xywhr(instances.segments)[0]
     assert abs(y + (50 - x) * np.tan(angle) - 4) < 0.1 and abs(np.tan(angle) - 0.02) < 1e-3 and 195 < w < 205
 
