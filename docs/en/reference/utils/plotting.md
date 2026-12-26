@@ -52,10 +52,6 @@ keywords: ultralytics, plotting, utilities, documentation, data visualization, a
 
 <br><br><hr><br>
 
-## ::: ultralytics.utils.plotting.horizon_tile
-
-<br><br><hr><br>
-
 ## ::: ultralytics.utils.plotting.plot_images
 
 <br><br><hr><br>

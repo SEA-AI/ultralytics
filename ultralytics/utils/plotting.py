@@ -15,7 +15,7 @@ from typing import Any
 import cv2
 import numpy as np
 import torch
-from PIL import Image, ImageColor
+from PIL import Image
 
 from ultralytics.utils import IS_JUPYTER, LOGGER, NUM_THREADS, TryExcept, ops, threaded
 from ultralytics.utils.checks import FONT, is_ascii
@@ -968,53 +968,6 @@ def _top_conf_slice(conf, *arrays):
     return tuple(a[idx : idx + 1] for a in arrays)
 
 
-def horizon_tile(
-    im: torch.Tensor, lines: np.ndarray, size: tuple[int, int], caption: str = "", boxes: np.ndarray | None = None
-):
-    """Draw a horizon on an image: the raw boxes, the prediction over them, and the label on top.
-
-    The label is about half as wide as the prediction, so that both show where they agree.
-
-    Args:
-        im (torch.Tensor): Image of shape (3, H, W), from 0 to 1.
-        lines (np.ndarray): Heights of the label and the prediction at the left and right border, NaN if missing.
-        size (tuple[int, int]): Height and width of the tile. The rest of the tile stays black.
-        caption (str): Text in the top left corner.
-        boxes (np.ndarray, optional): Raw boxes of shape (N, 5) in xywhr format, the best one last.
-
-    Returns:
-        (np.ndarray): RGB tile of shape (3, height, width).
-    """
-    h, w = im.shape[1:]
-    scale = min(size[0] / h, size[1] / w)
-    im = (im.permute(1, 2, 0).float() * 255).byte().cpu().numpy()
-    im = cv2.resize(im, (round(w * scale), round(h * scale)), interpolation=cv2.INTER_AREA)
-    font_size = round(min(0.07 * size[1], 1.8 * size[1] / max(len(caption), 1)))  # the caption fits the tile
-    annotator = Annotator(np.ascontiguousarray(im), font_size=font_size, pil=True, example=caption)
-    label, pred, raw = (ImageColor.getrgb(Plots.horizon[k]) for k in ("label", "prediction", "raw"))
-    lw = annotator.lw
-
-    def stroke(line, color, width):
-        """Draw a line between the left and right border, if there is one."""
-        if np.isfinite(line).all():
-            left, right = np.clip(line * scale, -1e4, 1e4).round().astype(int).tolist()  # near vertical lines overflow
-            annotator.lw = width
-            annotator.line_label(((0, left), (im.shape[1], right)), color=color)
-
-    if boxes is not None:
-        for i, box in enumerate((ops.xywhr2xyxyxyxy(boxes) * scale).round().astype(np.int32), 1):
-            color, width = (pred, 2) if i == len(boxes) else (raw, 1)
-            cv2.polylines(annotator.im, [box], True, color, width, cv2.LINE_AA)
-    stroke(lines[1], pred, 2 * lw + 1)
-    stroke(lines[0], label, lw)
-    tile = np.zeros((*size, 3), np.uint8)
-    y, x = (size[0] - im.shape[0]) // 2, (size[1] - im.shape[1]) // 2
-    tile[y : y + im.shape[0], x : x + im.shape[1]] = annotator.im
-    annotator.im = tile
-    annotator.text((4, 4), caption, box_color=(0, 0, 0, 128))
-    return annotator.im.transpose(2, 0, 1)
-
-
 @threaded
 def plot_images(
     labels: dict[str, Any],
@@ -1068,7 +1021,7 @@ def plot_images(
     """
     images = np.zeros((0, 3, 640, 640), dtype=np.float32) if images is None else images
     labels = labels.copy()
-    for k in ("cls", "bboxes", "conf", "masks", "keypoints", "batch_idx", "images", "semantic_mask", "depth"):
+    for k in ("cls", "bboxes", "conf", "masks", "keypoints", "batch_idx", "images", "semantic_mask", "depth", "targets"):
         if k not in labels:
             continue
         if k == "cls" and labels[k].ndim == 2:
@@ -1085,8 +1038,9 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
-    if horizon and not class_colors:  # one color for labels, one for predictions
-        class_colors = [Plots.horizon["label" if confs is None else "prediction"]]
+    targets = labels.get("targets")  # true horizons as rows of batch index and normalized xywhr
+    if horizon and confs is None:
+        class_colors = ["#ffffff"]
     custom = colors.parse(class_colors)  # parsed once per mosaic
 
     images = images[:max_subplots]  # convert only the plotted images
@@ -1124,7 +1078,8 @@ def plot_images(
     # Annotate
     fs = int((h + w) * ns * 0.01)  # font size
     fs = max(fs, 18)  # ensure that the font size is large enough to be easily readable.
-    annotator = Annotator(mosaic, line_width=round(fs / 10), font_size=fs, pil=True, example=str(names))
+    lw = round(fs / 10) * (1 if targets is None else 2)  # true horizons are half as wide, so that both show
+    annotator = Annotator(mosaic, line_width=lw, font_size=fs, pil=True, example=str(names))
     for i in range(bs):
         x, y = int(w * (i // ns)), int(h * (i % ns))  # block origin
         annotator.rectangle([x, y, x + w, y + h], None, (255, 255, 255), width=2)  # borders
@@ -1159,7 +1114,7 @@ def plot_images(
                         conf_text = f" {conf[j]:.1f}" if conf is not None and show_conf else ""
                         label = f"{c}{conf_text}" if show_labels else conf_text.strip()
                         if horizon_lines is not None:
-                            annotator.horizon(horizon_lines[j].astype(np.int64).tolist(), box, label, color)
+                            annotator.box_label(horizon_lines[j].astype(np.int64).tolist(), label, color)
                         else:
                             annotator.box_label(box, label, color=color)
 
@@ -1197,6 +1152,11 @@ def plot_images(
                 lut = np.array([(0, 0, 0)] + [colors(c, True, custom) for c in classes], np.uint8)
                 patch = annotator.im[y : y + h, x : x + w]
                 cv2.copyTo(cv2.addWeighted(patch, 0.4, lut.take(index, 0), 0.6, 0), (index > 0).view(np.uint8), patch)
+
+        # Plot true horizons on top
+        if targets is not None:
+            for line in ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, w, h, 1)) + (x, y):
+                cv2.line(annotator.im, *line.astype(int).tolist(), (255, 255, 255), lw // 2)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):
