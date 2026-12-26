@@ -572,9 +572,9 @@ class OBB26(OBB):
 class HorizonOBB(nn.Module):
     """Predict one horizon line per image as a rotated box, by fitting a line through a distance map.
 
-    Every cell of a feature map predicts its trust and its vertical distance to the line. A weighted least
-    squares fit of all cells gives the line, returned as a box as wide as the input. All predicted layers are
-    convolutions, so the head has no fixed input size.
+    Every cell of a feature map predicts its trust and its vertical distance to the line. A weighted least squares fit
+    of all cells gives the line, returned as a box as wide as the input. All predicted layers are convolutions, so the
+    head has no fixed input size.
 
     Attributes:
         stride (int): Stride of the feature map.
