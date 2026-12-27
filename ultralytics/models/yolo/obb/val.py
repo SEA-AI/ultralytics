@@ -59,6 +59,7 @@ class OBBValidator(DetectionValidator):
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
         self.ious = []  # Line IoU of each image in the batch
+        self.horizon_maps = None  # maps of the line model for the plots
         self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
