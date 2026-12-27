@@ -2011,7 +2011,8 @@ def test_plot_horizon_labels(tmp_path):
         (tmp_path / str(n)).mkdir()
         boxes, horizons = np.full((n, 4), 0.5), [{"shape": (512, 640), "segments": [corners] * n}]
         plot_labels(boxes, np.zeros(n), {0: "horizon"}, tmp_path / str(n), horizons=horizons)
-        assert (tmp_path / str(n) / "labels.jpg").exists()
+        panel = cv2.imread(str(tmp_path / str(n) / "labels.jpg"), cv2.IMREAD_GRAYSCALE)[147:757, 895:1505]
+        assert (panel[300:310, 305].min() < 150) == (n == 1)  # a single line is dark, at its height in the image
 
 
 def test_merge_lines():
