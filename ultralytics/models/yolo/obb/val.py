@@ -71,6 +71,8 @@ class OBBValidator(DetectionValidator):
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
         self.worst = []  # the 16 images with the lowest Line IoU
+        self.sample, self.rng = [], np.random.default_rng(0)  # 48 random images, the same in every run
+        self.plot_batches = 3 if self.metrics.horizon_ap is None else 0  # horizons plot the random images instead
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
 
     def preprocess(self, batch: dict[str, Any]) -> dict[str, Any]:
@@ -122,27 +124,41 @@ class OBBValidator(DetectionValidator):
         return preds
 
     def update_metrics(self, preds: list[dict[str, torch.Tensor]], batch: dict[str, Any]) -> None:
-        """Update the metrics, and keep the images with the lowest Line IoU as squares of 640 pixels."""
+        """Update the metrics, and keep random images and those with the lowest Line IoU for the plots."""
         self.ious = []
         super().update_metrics(preds, batch)
+        for i, iou in enumerate(self.ious if self.args.plots else ()):
+            for kept, n, key in ((self.worst, 16, iou), (self.sample, 48, self.rng.random())):
+                if len(kept) < n or key < kept[-1][0]:
+                    kept.append((key, self._square(preds[i], batch, i)))
+                    kept.sort(key=lambda x: x[0])
+                    del kept[n:]
+
+    def _square(self, pred: dict[str, torch.Tensor], batch: dict[str, Any], i: int) -> tuple:
+        """Return image i of a batch as a square of 640 pixels, with its file, prediction, class and label."""
         h, w = self.input_shape
         side = max(h, w)
-        for i, iou in enumerate(self.ious if self.args.plots else ()):
-            if len(self.worst) < 16 or iou < self.worst[-1][0]:
-                im = F.interpolate(F.pad(batch["img"][i : i + 1].float(), (0, side - w, 0, side - h)), 640)[0]
-                box = preds[i]["bboxes"]
-                pred = {**preds[i], "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
-                target = batch["bboxes"][batch["batch_idx"] == i] * box.new_tensor([w / side, h / side] * 2 + [1])
-                self.worst.append((iou, batch["im_file"][i], im, pred, target))
-                self.worst = sorted(self.worst, key=lambda x: x[0])[:16]
+        im = F.interpolate(F.pad(batch["img"][i : i + 1].float(), (0, side - w, 0, side - h)), 640)[0]
+        idx, box = batch["batch_idx"] == i, pred["bboxes"]
+        pred = {**pred, "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
+        label = batch["bboxes"][idx] * box.new_tensor([w / side, h / side] * 2 + [1])
+        return (im * 255).byte().cpu(), batch["im_file"][i], pred, batch["cls"][idx], label
 
     def finalize_metrics(self) -> None:
-        """Plot the images with the lowest Line IoU, and set the final values of the metrics."""
-        if self.worst:
-            _, files, ims, preds, targets = zip(*self.worst)
-            targets = torch.cat([F.pad(t, (1, 0), value=i) for i, t in enumerate(targets)])  # batch index first
-            batch = {"img": torch.stack(ims), "im_file": files, "targets": targets}
-            self.plot_predictions(batch, list(preds), "_worst")
+        """Plot the random images and those with the lowest Line IoU, and set the final values of the metrics."""
+        for ni, kept in ("_worst", self.worst), (0, self.sample[:16]), (1, self.sample[16:32]), (2, self.sample[32:]):
+            if not kept:
+                continue
+            ims, files, preds, cls, labels = zip(*(x for _, x in kept))
+            idx = torch.cat([torch.full_like(c.view(-1), i) for i, c in enumerate(cls)])
+            batch = {"img": torch.stack(ims), "im_file": files}
+            if ni == "_worst":
+                batch["targets"] = torch.cat((idx[:, None], torch.cat(labels)), 1)
+            else:
+                self.plot_val_samples(
+                    {**batch, "batch_idx": idx, "cls": torch.cat(cls), "bboxes": torch.cat(labels)}, ni
+                )
+            self.plot_predictions(batch, list(preds), ni)
         super().finalize_metrics()
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
