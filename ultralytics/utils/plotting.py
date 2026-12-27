@@ -808,11 +808,13 @@ def plot_labels(boxes, cls, names: dict[int, str] | None = None, save_dir=Path("
         size = np.array([lb["shape"][::-1] for lb in horizons for _ in lb["segments"]]).reshape(-1, 1, 2)
         corners = np.array([x for lb in horizons for x in lb["segments"]], dtype=np.float32).reshape(-1, 4, 2) * size
         ends = ops.xywhr2line(ops.xyxyxyxy2xywhr(corners)).reshape(-1, 2, 2)
-        lines = (ends / size)[:: len(ends) // 1000 + 1] * 610 + (895, 147)  # at most 1,000, evenly spread
-        chart.panel("Horizon lines", f"As in the image   ·   {len(lines):,} of {len(ends):,}", (808, 8, 784, 784))
-        draw = _image_draw(chart.image, "RGBA")  # see-through lines, the color adds up where they overlap
-        for line in lines:
-            draw.line([tuple(p) for p in line], fill=(*colors(0), 30), width=2)
+        (x0, y0), (x1, y1) = (ends / size).transpose(1, 2, 0)
+        slope = (y1 - y0) / np.where(x1 == x0, 1e-6, x1 - x0)
+        x = np.linspace(0, 1, 610)
+        count = np.stack([np.histogram(y0 + (i - x0) * slope, 610, (0, 1))[0] for i in x], 1)  # lines per pixel
+        shade = np.cbrt(count / count.max(initial=1))[..., None]  # the cube root keeps rare lines visible
+        chart.panel("Horizon lines", f"As in the image   ·   {len(ends):,}", (808, 8, 784, 784))
+        chart.image.paste(Image.fromarray((255 + shade * (np.array(colors(0)) - 255)).astype(np.uint8)), (895, 147))
         dx, dy = (ends[:, 1] - ends[:, 0]).T
         tilt = np.degrees(np.arctan(dy / np.where(dx == 0, 1e-6, dx)))
         limit = math.ceil(np.abs(tilt).max(initial=1))
