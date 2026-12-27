@@ -1044,13 +1044,20 @@ def plot_images(
     # Annotate
     fs = int((h + w) * ns * 0.01)  # font size
     fs = max(fs, 18)  # ensure that the font size is large enough to be easily readable.
-    lw = round(fs / 10) * (1 if targets is None else 3)  # true horizons are a third as wide, so that both show
+    lw = round(fs / 10)
     annotator = Annotator(mosaic, line_width=lw, font_size=fs, pil=True, example=str(names))
     for i in range(bs):
         x, y = int(w * (i // ns)), int(h * (i % ns))  # block origin
         annotator.rectangle([x, y, x + w, y + h], None, (255, 255, 255), width=2)  # borders
         if paths:
             annotator.text([x + 5, y + 5], text=Path(paths[i]).name[:40], txt_color=(220, 220, 220))  # filenames
+        # Plot true horizons below the predictions
+        if targets is not None:
+            lines = ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1))
+            for line in lines + np.array((x, y)):
+                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
+                if visible:
+                    cv2.line(annotator.im, *ends, (255, 255, 255), lw, cv2.LINE_AA)
         if len(cls) > 0:
             idx = batch_idx == i
             classes = cls[idx].astype("int")
@@ -1126,14 +1133,6 @@ def plot_images(
                 lut = np.array([(0, 0, 0)] + [colors(c, True, custom) for c in classes], np.uint8)
                 patch = annotator.im[y : y + h, x : x + w]
                 cv2.copyTo(cv2.addWeighted(patch, 0.4, lut.take(index, 0), 0.6, 0), (index > 0).view(np.uint8), patch)
-
-        # Plot true horizons on top
-        if targets is not None:
-            lines = ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1))
-            for line in lines + np.array((x, y)):
-                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
-                if visible:
-                    cv2.line(annotator.im, *ends, (255, 255, 255), lw // 3, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):

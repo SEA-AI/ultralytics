@@ -153,6 +153,7 @@ class BaseValidator:
 
         self.plots = {}
         self._plot_threads = []
+        self.plot_batches = 3  # first batches to plot
         self.callbacks = _callbacks or callbacks.get_default_callbacks()
 
     @property
@@ -343,7 +344,7 @@ class BaseValidator:
                 )
             for output, targets, image_i in outputs:
                 self.update_metrics(output, targets)
-                if self.args.plots and image_i < 3 and RANK in {-1, 0}:
+                if self.args.plots and image_i < self.plot_batches and RANK in {-1, 0}:
                     self.plot_val_samples(targets, image_i)
                     self.plot_predictions(targets, output, image_i)
 
