@@ -1046,7 +1046,7 @@ def plot_images(
     # Annotate
     fs = int((h + w) * ns * 0.01)  # font size
     fs = max(fs, 18)  # ensure that the font size is large enough to be easily readable.
-    lw = round(fs / 10) * (1 if targets is None else 3)  # true horizons are a third as wide, so that both show
+    lw = round(fs / 10)
     annotator = Annotator(mosaic, line_width=lw, font_size=fs, pil=True, example=str(names))
     for i in range(bs):
         x, y = int(w * (i // ns)), int(h * (i % ns))  # block origin
@@ -1058,6 +1058,13 @@ def plot_images(
             patch, cell = annotator.im[y : y + h, x : x + w], h / len(trust)
             alpha = cv2.resize(trust, (w, h), interpolation=cv2.INTER_NEAREST)[..., None] * 0.6
             patch[:] = patch * (1 - alpha) + np.array(colors(0, True)) * alpha
+        # Plot true horizons below the predictions
+        if targets is not None:
+            lines = ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1))
+            for line in lines + np.array((x, y)):
+                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
+                if visible:
+                    cv2.line(annotator.im, *ends, (255, 255, 255), lw, cv2.LINE_AA)
         if len(cls) > 0:
             idx = batch_idx == i
             classes = cls[idx].astype("int")
@@ -1138,14 +1145,6 @@ def plot_images(
             for row, col in zip(*np.nonzero(trust > 0.5)):
                 center = int(x + (col + 0.5) * cell), int(y + (row + 0.5 + dist[row, col]) * cell)
                 cv2.circle(annotator.im, center, fs // 10, (255, 171, 157), -1, cv2.LINE_AA)
-
-        # Plot true horizons on top
-        if targets is not None:
-            lines = ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1))
-            for line in lines + np.array((x, y)):
-                visible, *ends = cv2.clipLine((x, y, w, h), *line.astype(int).tolist())
-                if visible:
-                    cv2.line(annotator.im, *ends, (255, 255, 255), lw // 3, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):
