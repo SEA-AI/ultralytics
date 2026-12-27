@@ -2001,6 +2001,22 @@ def test_horizon_curves(tmp_path, cameras, curves):
     assert (tmp_path / "HorizonPR_curve.svg").exists()
 
 
+def test_plot_uncertain_horizon(tmp_path):
+    """The worst images, which come with targets, must show a prediction below the usual confidence limit too."""
+    from ultralytics.models.yolo.obb import OBBValidator
+
+    validator = OBBValidator(save_dir=tmp_path, args={"horizon": True})
+    validator.data, validator.names = {}, {0: "horizon"}
+    line = torch.tensor([[320.0, 480.0, 640.0, 15.0, 0.0]])
+    for extra in ({}, {"targets": torch.tensor([[0.0, 0.5, 0.25, 1.0, 0.02, 0.0]])}):
+        pred = {"bboxes": line.clone(), "conf": torch.tensor([0.1]), "cls": torch.zeros(1)}
+        batch = {"img": torch.zeros(1, 3, 640, 640), "im_file": ["a"], **extra}
+        validator.plot_predictions(batch, [pred], 0)
+        validator._plot_threads.pop().join()
+        blue = cv2.imread(str(tmp_path / "val_batch0_pred.jpg"))[470:490, 320, 0]
+        assert (blue.max() > 150) == bool(extra)
+
+
 def test_plot_horizon_labels(tmp_path):
     """Horizon labels must be plotted as lines, also for a dataset without any."""
     from ultralytics.utils.plotting import plot_labels
