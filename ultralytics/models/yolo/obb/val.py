@@ -199,6 +199,7 @@ class OBBValidator(DetectionValidator):
             names=self.names,
             class_colors=self.data.get("colors"),
             horizon=getattr(self.args, "horizon", False),
+            conf_thres=0 if "targets" in batch else 0.25,  # the worst images show every prediction
         )
 
     def pred_to_json(self, predn: dict[str, torch.Tensor], pbatch: dict[str, Any]) -> None:
