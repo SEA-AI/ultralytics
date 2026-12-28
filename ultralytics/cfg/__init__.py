@@ -252,6 +252,7 @@ CFG_FRACTION_KEYS = frozenset(
         "haze",
         "horizon_crop",
         "pre_crop",
+        "pre_crop_random_size",
         "scaleup",
         "conf",
         "iou",
