@@ -607,7 +607,7 @@ class BaseDataset(Dataset):
         im, instances = label["img"], label["instances"]
         h0, w0 = im.shape[:2]
         s = max(self.imgsz) if isinstance(self.imgsz, (tuple, list)) else self.imgsz
-        r = random.uniform(0.5, 1) if random.random() < self.pre_crop_downscale else 1
+        r = random.uniform(0.5, 1) if self.pre_crop_downscale and random.random() < self.pre_crop_downscale else 1
         window = round(s / r)  # same result as shrinking the whole image by r and cropping imgsz, but cheaper
         if self.pre_crop_random_size and random.random() < self.pre_crop_random_size:
             window = random.randint(window, max(window, min(h0, w0)))  # up to the short side
