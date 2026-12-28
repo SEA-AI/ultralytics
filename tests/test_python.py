@@ -1963,6 +1963,32 @@ def test_scaleup(tmp_path):
         assert all(dataset.get_image_and_label(i)["img"].shape[:2] == small for i in range(4))
 
 
+def test_pre_crop_random_size(tmp_path):
+    """The crop window must vary between imgsz and the whole image, and the box must stay on the object."""
+    from ultralytics.cfg import get_cfg
+    from ultralytics.data import build_yolo_dataset
+
+    im = np.zeros((400, 640, 3), dtype=np.uint8)
+    im[160:240, 280:360] = 255
+    cv2.imwrite(str(tmp_path / "0.png"), im)
+    (tmp_path / "0.txt").write_text("0 0.5 0.5 0.125 0.2\n")
+    cfg = get_cfg(overrides={"task": "detect", "imgsz": 160, "pre_crop": 1.0, "pre_crop_random_size": 1.0})
+    data = {"names": {0: "item"}, "nc": 1, "channels": 3}
+    dataset = build_yolo_dataset(cfg, str(tmp_path), batch=1, data=data, mode="train")
+    windows = []
+    for _ in range(200):
+        label = dataset.get_image_and_label(0)
+        windows.append(max(label["ori_shape"]))
+        assert max(label["img"].shape[:2]) == 160
+        mask, instances = label["img"][..., 0] > 127, label["instances"]
+        if mask.sum() > 50:
+            instances.convert_bbox("xyxy")
+            instances.denormalize(*mask.shape[::-1])
+            y, x = mask.nonzero()
+            assert np.allclose(instances.bboxes[0], (x.min(), y.min(), x.max() + 1, y.max() + 1), atol=1.5)
+    assert 160 <= min(windows) < 200 and 560 < max(windows) <= 640
+
+
 def test_haze_at_horizon():
     """Haze must hide a tilted horizon, keep its label and leave the sea far below it clear."""
     from ultralytics.data.augment import Haze
