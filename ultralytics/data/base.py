@@ -564,7 +564,7 @@ class BaseDataset(Dataset):
     def random_crop(self, label: dict[str, Any]) -> None:
         """Crop a random window from a full-resolution image and its instances, then fit the long side to imgsz.
 
-        The window is imgsz pixels large, or with `pre_crop_random_size` a random size between imgsz and the whole image.
+        The window is imgsz pixels large, or with `pre_crop_random_size` a random size up to the short side of the image.
         Windows larger than the image shrink to the image size. Boxes are clipped to the window, and boxes left without
         area are removed.
 
@@ -577,7 +577,7 @@ class BaseDataset(Dataset):
         s = max(self.imgsz) if isinstance(self.imgsz, (tuple, list)) else self.imgsz
         window = s
         if self.pre_crop_random_size and random.random() < self.pre_crop_random_size:
-            window = round(s * max(max(h0, w0) / s, 1) ** random.random())  # between imgsz and the whole image
+            window = random.randint(s, max(s, min(h0, w0)))  # up to the short side, so the crop stays a square
         h, w = min(window, h0), min(window, w0)
         y, x = random.randint(0, h0 - h), random.randint(0, w0 - w)
         im = im[y : y + h, x : x + w]

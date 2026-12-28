@@ -1964,7 +1964,7 @@ def test_scaleup(tmp_path):
 
 
 def test_pre_crop_random_size(tmp_path):
-    """The crop window must vary between imgsz and the whole image, and the box must stay on the object."""
+    """The crop must be a square between imgsz and the image's short side, and the box must stay on the object."""
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_yolo_dataset
 
@@ -1978,15 +1978,15 @@ def test_pre_crop_random_size(tmp_path):
     windows = []
     for _ in range(200):
         label = dataset.get_image_and_label(0)
-        windows.append(max(label["ori_shape"]))
-        assert max(label["img"].shape[:2]) == 160
+        windows.append(label["ori_shape"][0])
+        assert label["ori_shape"][0] == label["ori_shape"][1] and label["img"].shape[:2] == (160, 160)
         mask, instances = label["img"][..., 0] > 127, label["instances"]
         if mask.sum() > 50:
             instances.convert_bbox("xyxy")
             instances.denormalize(*mask.shape[::-1])
             y, x = mask.nonzero()
             assert np.allclose(instances.bboxes[0], (x.min(), y.min(), x.max() + 1, y.max() + 1), atol=1.5)
-    assert 160 <= min(windows) < 200 and 560 < max(windows) <= 640
+    assert 160 <= min(windows) < 200 and 360 < max(windows) <= 400
 
 
 def test_haze_at_horizon():
