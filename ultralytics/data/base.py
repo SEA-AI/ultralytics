@@ -164,6 +164,7 @@ class BaseDataset(Dataset):
         self.horizon = hyp.horizon  # clip oriented boxes as lines
         self.pre_crop = hyp.pre_crop if augment else 0.0  # probability of a full-resolution random crop
         self.pre_crop_random_size = hyp.pre_crop_random_size  # probability of a random window size
+        self.pre_crop_downscale = hyp.pre_crop_downscale  # probability of shrinking the image before the crop
         self.scaleup = hyp.scaleup if augment else 1.0  # probability of enlarging an image smaller than imgsz
         self.cv2_flag = {1: cv2.IMREAD_GRAYSCALE, 3: cv2.IMREAD_COLOR}.get(channels, cv2.IMREAD_UNCHANGED)
         self.im_files = self.get_img_files(self.img_path)
@@ -595,6 +596,7 @@ class BaseDataset(Dataset):
         """Crop a random window from a full-resolution image and its instances, then fit the long side to imgsz.
 
         The window is imgsz pixels large, or with `pre_crop_random_size` a random size up to the short side of the image.
+        `pre_crop_downscale` first shrinks the image by a random factor from 0.5 to 1.
         Windows larger than the image shrink to the image size. Boxes are clipped to the window, and boxes left without
         area are removed.
 
@@ -605,13 +607,15 @@ class BaseDataset(Dataset):
         im, instances = label["img"], label["instances"]
         h0, w0 = im.shape[:2]
         s = max(self.imgsz) if isinstance(self.imgsz, (tuple, list)) else self.imgsz
-        window = s
+        r = random.uniform(0.5, 1) if random.random() < self.pre_crop_downscale else 1
+        window = round(s / r)  # same result as shrinking the whole image by r and cropping imgsz, but cheaper
         if self.pre_crop_random_size and random.random() < self.pre_crop_random_size:
-            window = random.randint(s, max(s, min(h0, w0)))  # up to the short side, so the crop stays a square
+            window = random.randint(window, max(window, min(h0, w0)))  # up to the short side
         h, w = min(window, h0), min(window, w0)
         y, x = random.randint(0, h0 - h), random.randint(0, w0 - w)
         im = im[y : y + h, x : x + w]
-        if (r := s / max(h, w)) != 1:
+        r = s / window if window > s else s / max(h, w)  # an image smaller than imgsz is enlarged
+        if r != 1:
             im = cv2.resize(im, (min(math.ceil(w * r), s), min(math.ceil(h * r), s)), interpolation=cv2.INTER_LINEAR)
         fmt = instances._bboxes.format
         instances.convert_bbox("xyxy")

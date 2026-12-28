@@ -2147,8 +2147,9 @@ def test_scaleup(tmp_path):
         assert all(dataset.get_image_and_label(i)["img"].shape[:2] == small for i in range(4))
 
 
-def test_pre_crop_random_size(tmp_path):
-    """The crop must be a square between imgsz and the image's short side, and the box must stay on the object."""
+@pytest.mark.parametrize("setting, largest", [("pre_crop_random_size", 400), ("pre_crop_downscale", 320)])
+def test_pre_crop_sizes(tmp_path, setting, largest):
+    """The crop must be a square between imgsz and the largest size, and the box must stay on the object."""
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_yolo_dataset
 
@@ -2156,7 +2157,7 @@ def test_pre_crop_random_size(tmp_path):
     im[160:240, 280:360] = 255
     cv2.imwrite(str(tmp_path / "0.png"), im)
     (tmp_path / "0.txt").write_text("0 0.5 0.5 0.125 0.2\n")
-    cfg = get_cfg(overrides={"task": "detect", "imgsz": 160, "pre_crop": 1.0, "pre_crop_random_size": 1.0})
+    cfg = get_cfg(overrides={"task": "detect", "imgsz": 160, "pre_crop": 1.0, setting: 1.0})
     data = {"names": {0: "item"}, "nc": 1, "channels": 3}
     dataset = build_yolo_dataset(cfg, str(tmp_path), batch=1, data=data, mode="train")
     windows = []
@@ -2170,7 +2171,7 @@ def test_pre_crop_random_size(tmp_path):
             instances.denormalize(*mask.shape[::-1])
             y, x = mask.nonzero()
             assert np.allclose(instances.bboxes[0], (x.min(), y.min(), x.max() + 1, y.max() + 1), atol=1.5)
-    assert 160 <= min(windows) < 200 and 360 < max(windows) <= 400
+    assert 160 <= min(windows) < 200 and largest - 40 < max(windows) <= largest
 
 
 def test_haze_at_horizon():
