@@ -1,0 +1,39 @@
+# Runs the new test of PR 46 on the code before and after the change. Evidence only, not for merging.
+name: pre_crop_downscale test, before and after
+
+on:
+  push:
+    branches: [claude/project-thread-mub9lf]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before (PR 43)
+            ref: 65d0a14535bae965537478c6af608528cd08fe9f
+          - name: after (PR 46)
+            ref: a418322b2bd54f42b8eb019304a2a21fc4f6c4e8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 0
+      - uses: ultralytics/actions/setup-uv@main
+        with:
+          python-version: "3.13"
+      - run: uv pip install -e . pytest --torch-backend cpu
+      - name: Take the test file from PR 46
+        run: |
+          git checkout a418322b2bd54f42b8eb019304a2a21fc4f6c4e8 -- tests/test_python.py
+          git log -1 --oneline
+          git status --short
+      - name: Run the new test
+        run: pytest -v tests/test_python.py -k pre_crop_sizes
