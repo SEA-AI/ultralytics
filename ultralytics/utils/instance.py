@@ -459,14 +459,16 @@ class Instances:
             self.keypoints[..., 0] = self.keypoints[..., 0].clip(0, w)
             self.keypoints[..., 1] = self.keypoints[..., 1].clip(0, h)
 
-    def crop(self, window: tuple[int, int, int, int], preserve_obb: bool = False) -> np.ndarray:
+    def crop(
+        self, window: tuple[int, int, int, int], preserve_obb: bool = False, preserve_line: bool = False
+    ) -> np.ndarray:
         """Crop pixel-space instances and return the mask retaining at least 10% of each original box area."""
         x1, y1, x2, y2 = window
         w, h = x2 - x1, y2 - y1
         areas = self.bbox_areas.copy()
         self.convert_bbox("xyxy")
         self.add_padding(-x1, -y1)
-        self.clip(w, h, preserve_obb=preserve_obb)
+        self.clip(w, h, preserve_obb=preserve_obb, preserve_line=preserve_line)
         return (self.bbox_areas > 0) & (self.bbox_areas >= areas * 0.1)
 
     def remove_zero_area_boxes(self) -> np.ndarray:
