@@ -2033,7 +2033,7 @@ def test_convert_16bit_to_8bit_seed():
     runs = []
     for _ in range(2):
         random.seed(0)
-        runs.append([convert_16bit_to_8bit(im).tobytes() for _ in range(8)])
+        runs.append([hash(convert_16bit_to_8bit(im).tobytes()) for _ in range(8)])
     random.setstate(state)
     assert runs[0] == runs[1]
     assert len(set(runs[0])) == 8
