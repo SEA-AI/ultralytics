@@ -2193,6 +2193,26 @@ def test_haze_at_horizon():
     assert np.array_equal(Haze(horizon=True).haze(im, 0.9, instances), Haze().haze(im, 0.9, instances))
 
 
+def test_horizon_certainty():
+    """A short piece of horizon must lower the expected Line IoU, a second line must lower the agreement."""
+    from ultralytics.nn.modules.head import HorizonLine
+
+    head = HorizonLine(nc=1, ch=(64,)).eval()
+    rows = torch.arange(32)[:, None] + 0.5
+    maps = torch.zeros(3, 2, 32, 40)
+    maps[:, 1] = 16 - rows + 0.3 * torch.sin(torch.arange(40) / 3)  # a wavy flat line at y = 256
+    maps[2, 1, :, 24:] += 6  # the right part of the last image follows another line
+    maps[:, 0] = 4 - 8 * maps[:, 1].abs()
+    maps[1, 0, :, 12:] = -20  # the second image shows only the left part
+    certainty, agreement = head.certainty(maps, *head.fit(maps, 5))
+    assert certainty[0] > certainty[1] + 0.1 and agreement[0] > agreement[2] + 0.2
+    head.cv = torch.nn.Identity()
+    trust = maps[:, 0].sigmoid().flatten(1).topk(8, 1).values.mean(1)
+    for weights, expected in (((1, 0, 0, 0), trust), ((0, 1, 0, 0), certainty), ((0, 0, 1, 0), agreement)):
+        head.calibration = torch.tensor(weights, dtype=torch.float32)
+        assert torch.allclose(head([maps])[0][:, 0, 4], expected, atol=1e-3)
+
+
 def test_clip_horizon_line():
     """A horizon cut by the image edge must keep its line, although half of its box is outside."""
     from ultralytics.utils.instance import Instances

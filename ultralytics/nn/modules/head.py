@@ -569,6 +569,132 @@ class OBB26(OBB):
         return preds
 
 
+class HorizonLine(nn.Module):
+    """Predict one horizon line per image as a rotated box, by fitting a line through a distance map.
+
+    Every cell of a feature map predicts its trust and its vertical distance to the line. A weighted least squares fit
+    of all cells gives the line, returned as a box as wide as the input. All predicted layers are convolutions, so the
+    head has no fixed input size.
+
+    Attributes:
+        stride (int): Stride of the feature map.
+        cv (nn.Sequential): Convolution layers for the trust logits and the distances in cells.
+
+    Examples:
+        >>> head = HorizonLine(nc=1, ch=(64,)).eval()
+        >>> boxes, maps = head([torch.randn(1, 64, 32, 40)])  # (1, 1, 7) in xywh, conf, cls, angle and (1, 2, 32, 40)
+    """
+
+    end2end = True  # one box per image, no NMS
+    stride = 16  # for checkpoints saved without a stride
+
+    def __init__(self, nc: int = 1, stride: int = 16, ch: tuple = ()):
+        """Initialize the head for `nc` classes (must be 1), and the stride and channels of its single input."""
+        super().__init__()
+        assert nc == 1 and len(ch) == 1, f"HorizonLine needs one class and one input, got nc={nc} and {len(ch)} inputs"
+        self.stride = stride
+        c = ch[0] // 2
+        self.cv = nn.Sequential(Conv(ch[0], c, 3), nn.Conv2d(c, 2, 1))
+        nn.init.constant_(self.cv[1].bias[:1], -3.0)  # most cells are far from the line
+        # Confidence = sigmoid(weights of logit(trust), logit(certainty), logit(agreement) and 1), default: trust alone
+        self.register_buffer("calibration", torch.tensor([1.0, 0.0, 0.0, 0.0]))
+
+    def forward(self, x: list[torch.Tensor]) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
+        """Return the trust and distance maps, and in inference also the box of the fitted line."""
+        maps = self.cv(x[0])
+        if self.training:
+            return maps
+        h, w = maps.shape[2] * self.stride, maps.shape[3] * self.stride
+        y, rise = self.fit(maps, iterations=5)
+        trust = maps[:, 0].float().sigmoid().flatten(1).topk(8, 1).values.mean(1)
+        a, b, c, d = getattr(self, "calibration", maps.new_tensor([1.0, 0.0, 0.0, 0.0])).float()
+        certainty, agreement = self.certainty(maps, y, rise)
+        conf = (a * trust.logit(1e-4) + b * certainty.logit(1e-4) + c * agreement.logit(1e-4) + d).sigmoid()
+        full = torch.ones_like(y)
+        box = (full * w / 2, y, full * w, full * h * 0.03, conf, full * 0, torch.atan(rise / (w / 2)))
+        return torch.stack(box, 1)[:, None], maps
+
+    def grid(self, maps: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the cell centers, with x from -1 to 1 across the input and y in pixels."""
+        h, w = maps.shape[2:]
+        x = (torch.arange(w, device=maps.device, dtype=maps.dtype) + 0.5) * 2 / w - 1
+        y = (torch.arange(h, device=maps.device, dtype=maps.dtype) + 0.5) * self.stride
+        return x[None].expand(h, w), y[:, None].expand(h, w)
+
+    def fit(self, maps: torch.Tensor, iterations: int = 0) -> tuple[torch.Tensor, torch.Tensor]:
+        """Fit a line to the distance map.
+
+        Args:
+            maps (torch.Tensor): Trust logits and distances of shape (B, 2, H, W).
+            iterations (int): Robust refits that lower the weight of cells that disagree with the line by over 4 px.
+
+        Returns:
+            y (torch.Tensor): Line height at the center column in pixels, of shape (B,).
+            rise (torch.Tensor): Height change from the center to the right border in pixels, of shape (B,).
+        """
+        maps = maps.float()
+        half = maps.shape[2] * self.stride / 2
+        x, y = self.grid(maps)
+        # Heights from -1 to 1, because sums of pixel heights overflow if a deployment engine runs the fit in FP16
+        x, y = x.flatten(), (y / half - 1 + maps[:, 1] * (self.stride / half)).flatten(1)
+        trust = maps[:, 0].sigmoid().flatten(1) ** 2 + 1e-6
+        weight = trust
+        for i in range(iterations + 1):
+            total = weight.sum(1, keepdim=True)
+            mx, my = (weight * x).sum(1, keepdim=True) / total, (weight * y).sum(1, keepdim=True) / total
+            slope = (weight * (x - mx) * (y - my)).sum(1, keepdim=True)
+            slope = slope / ((weight * (x - mx) ** 2).sum(1, keepdim=True) + 1e-3)
+            center = my - slope * mx
+            weight = trust / (1 + ((y - center - slope * x) * (half / 4)) ** 2)
+        return (center[:, 0] + 1) * half, slope[:, 0] * half
+
+    def certainty(self, maps: torch.Tensor, y: torch.Tensor, rise: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Return the Line IoU to expect from the spread of the cells, and the share of the trust that lies on the line.
+
+        The covariance of the line is the sandwich estimate of the robust fit. Columns of 64 px count as one
+        observation each, because neighboring cells see the same image content. The robust fit ignores cells far from
+        the line, so only the share shows a second line, such as a shoreline.
+
+        Args:
+            maps (torch.Tensor): Trust logits and distances of shape (B, 2, H, W).
+            y (torch.Tensor): Line height at the center column in pixels, of shape (B,).
+            rise (torch.Tensor): Height change from the center to the right border in pixels, of shape (B,).
+
+        Returns:
+            (tuple[torch.Tensor, torch.Tensor]): Expected Line IoU and share of the trust, 0 to 1, of shape (B,).
+        """
+        maps = maps.float()
+        half = maps.shape[2] * self.stride / 2
+        x, rows = self.grid(maps)
+        res = (rows + maps[:, 1] * self.stride - y[:, None, None] - rise[:, None, None] * x) / half  # half heights
+        trust, near = maps[:, 0].sigmoid() ** 2, 1 / (1 + (res / 0.02) ** 2)
+        agreement = (trust * near).sum((1, 2)) / (trust.sum((1, 2)) + 1e-9)
+        weight = trust * near**2 + 1e-9
+        s0, s1, s2 = (v.sum((1, 2)) for v in (weight, weight * x, weight * x * x))
+        # Influence of each column block on the height and the rise
+        size = 64 // self.stride
+        u, v = weight * res, weight * res * x
+        det = s0 * s2 - s1 * s1 + 1e-6 * s0 * s0
+        u, v = (F.pad(k.sum(1), (0, -k.shape[2] % size)).reshape(len(k), -1, size).sum(2) for k in (u, v))
+        n = u.shape[1]
+        dy = (s2[:, None] * u - s1[:, None] * v) / det[:, None]
+        dr = (s0[:, None] * v - s1[:, None] * u) / det[:, None]
+        scale = n / max(n - 2, 1)
+        floor = 0.006**2  # 0.3% of the height, the error that is left when all cells agree
+        a, b, c = (dy * dy).sum(1) * scale + floor, (dy * dr).sum(1) * scale, (dr * dr).sum(1) * scale + floor
+        # Expected Line IoU over that normal distribution, 5-point Gauss-Hermite rule in both directions
+        z = maps.new_tensor([-2.856970, -1.355626, 0.0, 1.355626, 2.856970])
+        p = maps.new_tensor([0.0112574, 0.2220759, 0.5333333, 0.2220759, 0.0112574])
+        l0 = a.sqrt()
+        l1 = b / l0
+        l2 = (c - l1 * l1).clamp(min=1e-12).sqrt()
+        e0 = l0[:, None, None] * z[:, None]
+        e1 = l1[:, None, None] * z[:, None] + l2[:, None, None] * z
+        gap = (e0[..., None] + e1[..., None] * torch.linspace(-1, 1, 17, device=maps.device)).abs()
+        inter = (0.06 - gap).clamp(min=0).sum(3)
+        return (inter / (0.12 * 17 - inter) * p[:, None] * p).sum((1, 2)), agreement
+
+
 class Pose(Detect):
     """YOLO Pose head for keypoints models.
 

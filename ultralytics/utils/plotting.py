@@ -987,6 +987,7 @@ def plot_images(
         "semantic_mask",
         "depth",
         "targets",
+        "horizon_maps",
     ):
         if k not in labels:
             continue
@@ -1004,6 +1005,7 @@ def plot_images(
     semantic_masks = labels.get("semantic_mask", np.zeros(0, dtype=np.int64))
     depth_maps = labels.get("depth", np.zeros(0, dtype=np.float32))
     images = labels.get("img", images)  # default to input images
+    maps = labels.get("horizon_maps")  # trust logits and distances in cells, from `HorizonLine`
     targets = labels.get("targets")  # true horizons as rows of batch index and normalized xywhr
     if horizon and confs is None:
         class_colors = ["#ffffff"]
@@ -1051,6 +1053,11 @@ def plot_images(
         annotator.rectangle([x, y, x + w, y + h], None, (255, 255, 255), width=2)  # borders
         if paths:
             annotator.text([x + 5, y + 5], text=Path(paths[i]).name[:40], txt_color=(220, 220, 220))  # filenames
+        if maps is not None:  # shade the trust of each cell
+            trust, dist = 1 / (1 + np.exp(-maps[i][0])), maps[i][1]
+            patch, cell = annotator.im[y : y + h, x : x + w], h / len(trust)
+            alpha = cv2.resize(trust, (w, h), interpolation=cv2.INTER_NEAREST)[..., None] * 0.6
+            patch[:] = patch * (1 - alpha) + np.array(colors(0, True)) * alpha
         # Plot true horizons below the predictions
         if targets is not None:
             lines = ops.xywhr2line(targets[targets[:, 0] == i, 1:] * (w, h, 99 * w, 99 * h, 1))
@@ -1133,6 +1140,11 @@ def plot_images(
                 lut = np.array([(0, 0, 0)] + [colors(c, True, custom) for c in classes], np.uint8)
                 patch = annotator.im[y : y + h, x : x + w]
                 cv2.copyTo(cv2.addWeighted(patch, 0.4, lut.take(index, 0), 0.6, 0), (index > 0).view(np.uint8), patch)
+
+        if maps is not None:  # dot the height that each trusted cell predicts
+            for row, col in zip(*np.nonzero(trust > 0.5)):
+                center = int(x + (col + 0.5) * cell), int(y + (row + 0.5 + dist[row, col]) * cell)
+                cv2.circle(annotator.im, center, fs // 10, (255, 171, 157), -1, cv2.LINE_AA)
 
         # Plot semantic masks
         if len(semantic_masks) and i < len(semantic_masks):

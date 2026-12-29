@@ -59,6 +59,7 @@ class OBBValidator(DetectionValidator):
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
         self.ious = []  # Line IoU of each image in the batch
+        self.horizon_maps = None  # maps of the line model for the plots
         self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
@@ -116,6 +117,9 @@ class OBBValidator(DetectionValidator):
             (list[dict[str, torch.Tensor]]): Processed predictions with angle information concatenated to bboxes.
         """
         raw = preds[0] if isinstance(preds, (list, tuple)) else preds
+        self.horizon_maps = (
+            preds[1] if isinstance(preds, (list, tuple)) and isinstance(preds[1], torch.Tensor) else None
+        )
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
@@ -143,23 +147,28 @@ class OBBValidator(DetectionValidator):
                     del kept[n:]
 
     def _square(self, pred: dict[str, torch.Tensor], batch: dict[str, Any], i: int) -> tuple:
-        """Return image i of a batch as a square of 640 pixels, with its file, prediction, class and label."""
+        """Return image i of a batch as a square of 640 pixels, with its file, prediction, class, label and maps."""
         h, w = self.input_shape
         side = max(h, w)
         im = F.interpolate(F.pad(batch["img"][i : i + 1].float(), (0, side - w, 0, side - h)), 640)[0]
         idx, box = batch["batch_idx"] == i, pred["bboxes"]
         pred = {**pred, "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
         label = batch["bboxes"][idx] * box.new_tensor([w / side, h / side] * 2 + [1])
-        return (im * 255).byte().cpu(), batch["im_file"][i], pred, batch["cls"][idx], label
+        maps = None
+        if self.horizon_maps is not None:  # cells outside the image have no trust
+            pad = [n * self.horizon_maps.shape[-1] // w for n in (side - w, side - h)]
+            maps = F.pad(self.horizon_maps[i], (0, pad[0], 0, pad[1]), value=-20).cpu().numpy()
+        return (im * 255).byte().cpu(), batch["im_file"][i], pred, batch["cls"][idx], label, maps
 
     def finalize_metrics(self) -> None:
         """Plot the random images and those with the lowest Line IoU, and set the final values of the metrics."""
         for ni, kept in ("_worst", self.worst), (0, self.sample[:16]), (1, self.sample[16:32]), (2, self.sample[32:]):
             if not kept:
                 continue
-            ims, files, preds, cls, labels = zip(*(x for _, x in kept))
+            ims, files, preds, cls, labels, maps = zip(*(x for _, x in kept))
             idx = torch.cat([torch.full_like(c.view(-1), i) for i, c in enumerate(cls)])
             batch = {"img": torch.stack(ims), "im_file": files}
+            self.horizon_maps = None if maps[0] is None else maps
             if ni == "_worst":
                 batch["targets"] = torch.cat((idx[:, None], torch.cat(labels)), 1)
             else:
@@ -207,6 +216,8 @@ class OBBValidator(DetectionValidator):
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
         if "targets" in batch:
             batched_preds["targets"] = batch["targets"]
+        if self.metrics.horizon_ap is not None:
+            batched_preds["horizon_maps"] = self.horizon_maps
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,

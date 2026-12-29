@@ -1279,6 +1279,45 @@ class E2EDetectLoss:
         }
 
 
+class HorizonLoss:
+    """Criterion class for the trust and distance maps of the HorizonLine head."""
+
+    def __init__(self, model: torch.nn.Module):
+        """Initialize HorizonLoss with a model that ends in a HorizonLine head; model must be de-paralleled."""
+        self.head = model.model[-1]
+
+    def __call__(self, preds: Any, batch: dict[str, torch.Tensor]) -> tuple[torch.Tensor, dict[str, torch.Tensor]]:
+        """Calculate the line, trust and distance losses against the first horizon label of each image."""
+        maps = (preds[1] if isinstance(preds, tuple) else preds).float()
+        n, _, h, w = maps.shape
+        s = self.head.stride
+        idx, box = batch["batch_idx"].long().to(maps.device), batch["bboxes"].float().to(maps.device)
+        first = torch.ones_like(idx, dtype=torch.bool)
+        first[1:] = idx[1:] != idx[:-1]
+        idx, box = idx[first], box[first] * box.new_tensor((w * s, h * s, w * s, h * s, 1))
+        angle = box[:, 4] + (box[:, 3] > box[:, 2]) * (math.pi / 2)  # angle of the long side
+        rise = angle.tan() * w * s / 2
+        center = box[:, 1] + (1 - box[:, 0] * 2 / (w * s)) * rise
+        x, y = self.head.grid(maps)
+        dist = (center[:, None, None] + x * rise[:, None, None] - y) / s
+        half = box[:, 2:4].amax(1) * angle.cos().abs() / 2  # half of the label's width, the rest is border
+        inside = ((x + 1) * w * s / 2 - box[:, :1, None]).abs() < half[:, None, None]
+        trust = torch.zeros_like(maps[:, 0])
+        trust[idx] = torch.exp(-((dist / 0.8) ** 2)) * inside
+        near = (dist.abs() < 1.5) & inside
+
+        pred_center, pred_rise = self.head.fit(maps[idx])
+        ends = torch.stack((pred_center - pred_rise, pred_center + pred_rise), 1)
+        target = torch.stack((center - rise, center + rise), 1)
+        k = max(len(idx), 1)
+        line = F.smooth_l1_loss(ends, target, reduction="sum") / (8 * k)
+        cls = F.binary_cross_entropy_with_logits(maps[:, 0], trust, reduction="sum") / (n * w)
+        pred_dist = maps[idx, 1][near]
+        off = F.smooth_l1_loss(pred_dist * s, dist[near] * s, reduction="sum") / (4 * max(len(pred_dist), 1))
+        items = {"line_loss": line, "trust_loss": cls, "dist_loss": off}
+        return torch.stack(tuple(items.values())) * n, {k: v.detach() for k, v in items.items()}
+
+
 class E2ELoss:
     """Criterion class for computing training losses for end-to-end detection."""
 
