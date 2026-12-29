@@ -1920,6 +1920,16 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_horizon_fill_value():
+    """Horizon runs must pad with black unless `fill_value` is set, and other runs must keep the default."""
+    from ultralytics.cfg import get_cfg
+
+    assert get_cfg(overrides={"task": "obb"}).fill_value == 114
+    assert get_cfg(overrides={"horizon": True}).fill_value == 0
+    assert get_cfg(overrides={"horizon": True, "fill_value": 114}).fill_value == 114
+    assert get_cfg({**vars(DEFAULT_CFG), "horizon": True}).fill_value == 114  # resumed runs keep their border
+
+
 def test_horizon_val():
     """The sub-nano horizon model must build from its name and validate."""
     model = YOLO("yolo26p-horizon-obb.yaml")
@@ -2014,6 +2024,21 @@ def test_haze_at_horizon():
     assert (hazy < 100)[sea > 200].all()
     instances.segments[..., 0] *= 0.05  # a crop can leave only a stub of the horizon, then the haze is even
     assert np.array_equal(Haze(horizon=True).haze(im, 0.9, instances), Haze().haze(im, 0.9, instances))
+
+
+def test_clip_horizon_line():
+    """A horizon cut by the image edge must keep its line, although half of its box is outside."""
+    from ultralytics.utils.instance import Instances
+    from ultralytics.utils.ops import xyxyxyxy2xywhr
+
+    corners = np.array([[[-50, 0], [250, 6], [250, 26], [-50, 20]]], dtype=np.float32)  # y = 12 at x = 50, slope 0.02
+    instances = Instances(
+        np.array([[-50, 0, 250, 26]], dtype=np.float32), corners, bbox_format="xyxy", normalized=False
+    )
+    instances.add_padding(0, -8)
+    instances.clip(200, 160, preserve_obb=True, preserve_line=True)
+    x, y, w, _, angle = xyxyxyxy2xywhr(instances.segments)[0]
+    assert abs(y + (50 - x) * np.tan(angle) - 4) < 0.1 and abs(np.tan(angle) - 0.02) < 1e-3 and 195 < w < 205
 
 
 @pytest.mark.parametrize("augment", [False, True])
