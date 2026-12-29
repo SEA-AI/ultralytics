@@ -300,6 +300,7 @@ CFG_BOOL_KEYS = frozenset(
         "cos_lr",
         "overlap_mask",
         "val",
+        "val_orig_size",
         "save_json",
         "dnn",
         "plots",
