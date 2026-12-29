@@ -130,6 +130,7 @@ class Plots:
         "#1d4ed8",
         "#a16207",
     ]
+    horizon = {"all": "#0b1731", "thermal": "#7b9194", "RGB": "#06404c"}  # curves
     ink, muted, grid = "#171717", "#666666", "#eaeaea"
 
     @staticmethod

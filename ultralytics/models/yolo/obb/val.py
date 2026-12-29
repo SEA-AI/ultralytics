@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import torch
+import torch.nn.functional as F
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
@@ -57,6 +58,7 @@ class OBBValidator(DetectionValidator):
         """
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
+        self.ious = []  # Line IoU of each image in the batch
         self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
@@ -68,7 +70,18 @@ class OBBValidator(DetectionValidator):
         super().init_metrics(model)
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
+        self.worst = []  # the 16 images with the lowest Line IoU
+        self.sample, self.rng = [], np.random.default_rng(0)  # 48 random images, the same in every run
+        self.plot_batches = 3 if self.metrics.horizon_ap is None else 0  # horizons plot the random images instead
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
+
+    def preprocess(self, batch: dict[str, Any]) -> dict[str, Any]:
+        """Preprocess a batch of images, and keep their input size and camera type for the horizon metrics."""
+        im = batch["img"]
+        self.input_shape = im.shape[2:]
+        if self.metrics.horizon_ap is not None:  # thermal images have equal channels
+            self.is_rgb = dict(zip(batch["im_file"], (im != im[:, :1]).flatten(1).any(1).tolist()))
+        return super().preprocess(batch)
 
     def get_desc(self) -> str:
         """Return a formatted string summarizing class metrics of YOLO model."""
@@ -81,9 +94,16 @@ class OBBValidator(DetectionValidator):
         target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
         ious = line_iou(target, pred, batch["ori_shape"])
         batch["iou"] = ious[0]  # for the confusion matrix
-        return {
+        self.ious.append(ious[0].max().item() if ious[0].numel() else float(not len(target)))  # 0 if missed
+        camera = float(self.is_rgb[batch["im_file"]])  # 0 is thermal, 1 is RGB
+        tp = {
             k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
             for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
+        }
+        return {
+            **tp,
+            "pred_camera": np.full(len(preds["cls"]), camera),
+            "target_camera": np.full(len(batch["cls"]), camera),
         }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
@@ -102,6 +122,44 @@ class OBBValidator(DetectionValidator):
             return preds
         preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
         return preds
+
+    def update_metrics(self, preds: list[dict[str, torch.Tensor]], batch: dict[str, Any]) -> None:
+        """Update the metrics, and keep random images and those with the lowest Line IoU for the plots."""
+        self.ious = []
+        super().update_metrics(preds, batch)
+        for i, iou in enumerate(self.ious if self.args.plots else ()):
+            for kept, n, key in ((self.worst, 16, iou), (self.sample, 48, self.rng.random())):
+                if len(kept) < n or key < kept[-1][0]:
+                    kept.append((key, self._square(preds[i], batch, i)))
+                    kept.sort(key=lambda x: x[0])
+                    del kept[n:]
+
+    def _square(self, pred: dict[str, torch.Tensor], batch: dict[str, Any], i: int) -> tuple:
+        """Return image i of a batch as a square of 640 pixels, with its file, prediction, class and label."""
+        h, w = self.input_shape
+        side = max(h, w)
+        im = F.interpolate(F.pad(batch["img"][i : i + 1].float(), (0, side - w, 0, side - h)), 640)[0]
+        idx, box = batch["batch_idx"] == i, pred["bboxes"]
+        pred = {**pred, "bboxes": box * box.new_tensor([640 / side] * 4 + [1])}
+        label = batch["bboxes"][idx] * box.new_tensor([w / side, h / side] * 2 + [1])
+        return (im * 255).byte().cpu(), batch["im_file"][i], pred, batch["cls"][idx], label
+
+    def finalize_metrics(self) -> None:
+        """Plot the random images and those with the lowest Line IoU, and set the final values of the metrics."""
+        for ni, kept in ("_worst", self.worst), (0, self.sample[:16]), (1, self.sample[16:32]), (2, self.sample[32:]):
+            if not kept:
+                continue
+            ims, files, preds, cls, labels = zip(*(x for _, x in kept))
+            idx = torch.cat([torch.full_like(c.view(-1), i) for i, c in enumerate(cls)])
+            batch = {"img": torch.stack(ims), "im_file": files}
+            if ni == "_worst":
+                batch["targets"] = torch.cat((idx[:, None], torch.cat(labels)), 1)
+            else:
+                self.plot_val_samples(
+                    {**batch, "batch_idx": idx, "cls": torch.cat(cls), "bboxes": torch.cat(labels)}, ni
+                )
+            self.plot_predictions(batch, list(preds), ni)
+        super().finalize_metrics()
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
         """Prepare each image's annotations for OBB validation, scaling rotated boxes to model input pixels.
@@ -139,6 +197,8 @@ class OBBValidator(DetectionValidator):
         keys = preds[0].keys()
         max_det = max_det or self.args.max_det
         batched_preds = {k: torch.cat([x[k][:max_det] for x in preds], dim=0) for k in keys}
+        if "targets" in batch:
+            batched_preds["targets"] = batch["targets"]
         self._plot_images(
             images=batch["img"],
             labels=batched_preds,
@@ -147,6 +207,7 @@ class OBBValidator(DetectionValidator):
             names=self.names,
             class_colors=self.data.get("colors"),
             horizon=getattr(self.args, "horizon", False),
+            conf_thres=0 if "targets" in batch else 0.25,  # the worst images show every prediction
         )
 
     def pred_to_json(self, predn: dict[str, torch.Tensor], pbatch: dict[str, Any]) -> None:

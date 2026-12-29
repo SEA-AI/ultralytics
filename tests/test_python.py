@@ -1959,7 +1959,8 @@ def test_horizon_val():
     from ultralytics.utils.metrics import ConfusionMatrix
 
     validator = OBBValidator(args={"horizon": True})
-    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0))}
+    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0)), "im_file": "a"}
+    validator.is_rgb = {"a": False}  # thermal
     label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
     short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
     low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
@@ -1977,6 +1978,81 @@ def test_horizon_val():
     results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
     assert "metrics/mAP50-95(B)" in results[False].results_dict
     assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
+    metrics = model.val(data="dota8.yaml", imgsz=32, horizon=True, conf=0.0, single_cls=True)
+    names = {f.name for f in metrics.save_dir.iterdir()}
+    assert {"HorizonPR_curve.svg", "val_batch0_pred.jpg", "val_batch_worst_pred.jpg"} <= names
+    names, curves = metrics.camera_curves
+    assert len(metrics.curves_results[0][1]) == len(names) and names[0] == "all"  # and one curve per camera type
+    assert np.array_equal(curves[1][0], metrics.box.f1_curve[0])  # over all images, not the mean of the cameras
+
+
+@pytest.mark.parametrize("cameras,curves", [((0, 0), 1), ((1, 1), 1), ((0, 1), 3)])
+def test_horizon_curves(tmp_path, cameras, curves):
+    """Horizon curves must be split by camera type only if there are both thermal and RGB images."""
+    from ultralytics.utils.metrics import OBBMetrics
+
+    metrics = OBBMetrics({0: "horizon"}, horizon=True)
+    for camera in cameras:
+        tp, zero, camera = np.ones((1, 10), dtype=bool), np.zeros(1), np.array([camera])
+        stat = {"tp": tp, "tp_height": tp, "tp_tilt": tp, "conf": np.ones(1), "pred_cls": zero, "target_cls": zero}
+        stat.update(target_img=zero, im_name="a", pred_camera=camera, target_camera=camera)
+        metrics.update_stats(stat)
+    metrics.process(save_dir=tmp_path, plot=True)
+    assert [len(y) for _, y, *_ in metrics.curves_results] == [curves] * 4
+    assert (tmp_path / "HorizonPR_curve.svg").exists()
+
+
+def test_plot_random_horizons(tmp_path):
+    """Horizon validation must plot the same random images in every run, not the first ones."""
+    from ultralytics.models.yolo.obb import OBBValidator
+
+    images = tmp_path / "images"
+    images.mkdir()
+    for i in range(60):
+        cv2.imwrite(str(images / f"{i:02}.png"), np.full((32, 32, 3), 4 * i, dtype=np.uint8))
+        (images / f"{i:02}.txt").write_text("0 0 0.4 1 0.4 1 0.5 0 0.5\n")
+    data = tmp_path / "data.yaml"
+    data.write_text(f"path: {tmp_path}\ntrain: images\nval: images\nnames: [horizon]\n")
+    files = []
+    for _ in range(2):
+        validator = OBBValidator(
+            save_dir=tmp_path / "plots", args={"data": str(data), "imgsz": 32, "batch": 4, "horizon": True, "conf": 0.0}
+        )
+        validator(model=YOLO("yolo26p-horizon-obb.yaml").model)
+        files.append([Path(x[1]).name for _, x in validator.sample])
+    assert files[0] == files[1] and len(set(files[0])) == 48
+    assert files[0] != sorted(files[0])
+    assert all((tmp_path / "plots" / f"val_batch{i}_{k}.jpg").exists() for i in range(3) for k in ("labels", "pred"))
+
+
+def test_plot_uncertain_horizon(tmp_path):
+    """The worst images, which come with targets, must show uncertain predictions too, and draw them over the label."""
+    from ultralytics.models.yolo.obb import OBBValidator
+
+    validator = OBBValidator(save_dir=tmp_path, args={"horizon": True})
+    validator.data, validator.names = {}, {0: "horizon"}
+    line = torch.tensor([[320.0, 480.0, 640.0, 15.0, 0.0]])
+    for extra in ({}, {"targets": torch.tensor([[0.0, 0.5, 0.75, 1.0, 0.02, 0.0]])}):
+        pred = {"bboxes": line.clone(), "conf": torch.tensor([0.1]), "cls": torch.zeros(1)}
+        batch = {"img": torch.zeros(1, 3, 640, 640), "im_file": ["a"], **extra}
+        validator.plot_predictions(batch, [pred], 0)
+        validator._plot_threads.pop().join()
+        line_colors = cv2.imread(str(tmp_path / "val_batch0_pred.jpg"))[470:490, 320].astype(int)
+        assert ((line_colors[:, 0] - line_colors[:, 2]).max() > 80) == bool(extra)
+        assert line_colors.min(1).max() < 150  # the blue prediction hides the white label
+
+
+def test_plot_horizon_labels(tmp_path):
+    """Horizon labels must be plotted as lines, also for a dataset without any."""
+    from ultralytics.utils.plotting import plot_labels
+
+    corners = np.array([[0.0, 0.4], [1.0, 0.5], [1.0, 0.6], [0.0, 0.5]], dtype=np.float32)
+    for n in (0, 1):
+        (tmp_path / str(n)).mkdir()
+        boxes, horizons = np.full((n, 4), 0.5), [{"shape": (512, 640), "segments": [corners] * n}]
+        plot_labels(boxes, np.zeros(n), {0: "horizon"}, tmp_path / str(n), horizons=horizons)
+        panel = cv2.imread(str(tmp_path / str(n) / "labels.jpg"), cv2.IMREAD_GRAYSCALE)[147:757, 895:1505]
+        assert (panel[300:310, 305].min() < 150) == (n == 1)  # a single line is dark, at its height in the image
 
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])
