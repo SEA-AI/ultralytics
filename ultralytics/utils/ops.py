@@ -572,6 +572,38 @@ def xywhr2line(x):
     return stack([ctr + vec, ctr - vec], -2)
 
 
+def merge_lines(boxes: torch.Tensor, conf: torch.Tensor, shape: tuple[int, int], rounds: int = 5) -> torch.Tensor:
+    """Merge the center lines of rotated boxes into one line, by an iteratively reweighted average (IRLS).
+
+    A center line runs through the center of a box along its longer side. Only its heights at the left and right image
+    borders are averaged, so the size of a box doesn't count. Lines that disagree count less: each weight is the
+    confidence times the Cauchy weight of the distance to the current line, starting at the most confident box.
+
+    Args:
+        boxes (torch.Tensor): Boxes of shape (N, 5) in xywhr format, in pixels.
+        conf (torch.Tensor): Confidences of shape (N,).
+        shape (tuple[int, int]): Image height and width.
+        rounds (int): Number of times to update the line.
+
+    Returns:
+        (torch.Tensor): Box of shape (5,) in xywhr format along the merged line, as wide as the image and as thick as
+            the most confident box.
+    """
+    h, w = shape
+    boxes, conf = boxes.float(), conf.float()
+    slope = (boxes[:, 4] + (boxes[:, 3] > boxes[:, 2]) * (math.pi / 2)).tan()
+    y = boxes[:, 1:2] + (boxes.new_tensor([0, w]) - boxes[:, :1]) * slope[:, None]  # heights at the borders
+    best = conf.argmax()
+    line = y[best]
+    for _ in range(rounds):
+        dist = (y - line).abs().amax(1) / (0.01 * h)  # weight halves at 1% of the image height
+        weight = conf / (1 + dist**2)
+        line = weight @ y / weight.sum()
+    left, right = line
+    length, angle = torch.hypot(right - left, line.new_tensor(w)), torch.atan2(right - left, line.new_tensor(w))
+    return torch.stack([line.new_tensor(w / 2), line.mean(), length, boxes[best, 2:4].amin(), angle])
+
+
 def ltwh2xyxy(x):
     """Convert bounding box from [x1, y1, w, h] to [x1, y1, x2, y2] where xy1=top-left, xy2=bottom-right.
 
