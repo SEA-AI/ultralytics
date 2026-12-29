@@ -250,7 +250,7 @@ CFG_FRACTION_KEYS = frozenset(
         "compression",
         "rain",
         "haze",
-        "horizon_crop",
+        "crop_below_horizon",
         "pre_crop",
         "pre_crop_random_size",
         "scaleup",

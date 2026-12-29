@@ -2193,7 +2193,7 @@ def test_haze_at_horizon():
     assert np.array_equal(Haze(horizon=True).haze(im, 0.9, instances), Haze().haze(im, 0.9, instances))
 
 
-def test_horizon_crop(tmp_path):
+def test_crop_below_horizon(tmp_path):
     """The cut must move a tilted horizon close to the bottom edge, and its label with it."""
     from ultralytics.cfg import get_cfg
     from ultralytics.data import build_yolo_dataset
@@ -2203,7 +2203,7 @@ def test_horizon_crop(tmp_path):
     cv2.imwrite(str(tmp_path / "a.png"), im)
     box = np.array([[0, 78], [200, 82], [200, 86], [0, 82]]) / (200, 160)
     (tmp_path / "a.txt").write_text("0 " + " ".join(f"{v:.6f}" for v in box.ravel()) + "\n")
-    cfg = get_cfg(overrides={"task": "obb", "imgsz": 200, "horizon": True, "horizon_crop": 1.0})
+    cfg = get_cfg(overrides={"task": "obb", "imgsz": 200, "horizon": True, "crop_below_horizon": 1.0})
     data = {"names": {0: "horizon"}, "nc": 1, "channels": 3}
     dataset = build_yolo_dataset(cfg, str(tmp_path), batch=1, data=data, mode="train")
     labels = dataset.transforms.transforms[0].transforms[0](dataset.get_image_and_label(0))  # the steps per image

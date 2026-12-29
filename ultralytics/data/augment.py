@@ -2194,7 +2194,7 @@ class Haze(BaseTransform):
         return (im * keep + air * (1 - keep)).astype(np.uint8)
 
 
-class HorizonCrop(BaseTransform):
+class CropBelowHorizon(BaseTransform):
     """Cut the rows at the bottom of an image, so that its horizon ends up close to the bottom edge.
 
     Images without a label stay as they are, and so do images whose horizon is too high or already low enough.
@@ -2204,7 +2204,7 @@ class HorizonCrop(BaseTransform):
     """
 
     def __init__(self, p: float = 0.0) -> None:
-        """Initialize the horizon cut.
+        """Initialize the cut below the horizon.
 
         Args:
             p (float): Probability of the cut.
@@ -3021,7 +3021,7 @@ def v8_transforms(dataset, imgsz: int, hyp: IterableSimpleNamespace) -> Compose:
     ]
     # Steps for each source image, before mosaic and geometry. Add new per-image augmentations here.
     haze = Haze(p=hyp.haze, horizon=hyp.horizon)
-    crop = [HorizonCrop(p=hyp.horizon_crop)] if hyp.horizon and hyp.horizon_crop else []
+    crop = [CropBelowHorizon(p=hyp.crop_below_horizon)] if hyp.horizon and hyp.crop_below_horizon else []
     image = Compose([Rain(p=hyp.rain), haze, *crop, *(color if hyp.pre_mosaic else [])])
     mosaic = Mosaic(dataset, imgsz=imgsz, p=hyp.mosaic, fill_value=hyp.fill_value)
     mosaic.pre_transform = image  # the other images of the mosaic
