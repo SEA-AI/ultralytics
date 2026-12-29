@@ -143,7 +143,7 @@ pre_mosaic: False # (bool) apply the Albumentations steps (JPEG, blur, custom au
 pre_crop: 0.0 # (float) probability to crop a random imgsz window from the full-resolution image before resize
 pre_crop_random_size: 0.0 # (float) probability that the pre_crop window has a random size, from imgsz up to the short side of the image, and is resized to imgsz; only used with pre_crop
 scaleup: 1.0 # (float) probability to enlarge training images smaller than imgsz, otherwise they get a border; always 1.0 with mosaic
-horizon: False # (bool) plot OBB predictions as horizon lines instead of standard rotated boxes
+horizon: False # (bool) treat OBB as horizon lines: plot lines, and score the most confident box by Line IoU in val
 
 # Custom config.yaml ---------------------------------------------------------------------------------------------------
 cfg: # (str, optional) path to a config.yaml that overrides defaults

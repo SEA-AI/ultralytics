@@ -1920,6 +1920,29 @@ def test_horizon_top_conf_index():
     assert top_conf_index(torch.tensor([0.2, 0.4, 0.8])) == 2
 
 
+def test_line_iou():
+    """Line IoU, and its height and tilt parts, must match hand-computed values for any box length and direction."""
+    from ultralytics.utils.metrics import line_iou
+
+    target = torch.tensor([[320.0, 256.0, 640.0, 20.0, 0.0]])
+    preds = torch.tensor(
+        [
+            [100.0, 256.0, 50.0, 5.0, np.pi],  # same line: short, reversed
+            [320.0, 256.0, 20.0, 640.0, np.pi / 2],  # same line: width and height swapped
+            [320.0, 261.12, 640.0, 20.0, 0.0],  # 1% of the image height lower: overlap 2%, union 4%
+            [320.0, 307.2, 640.0, 20.0, 0.0],  # 10% of the image height lower
+            [320.0, 256.0, 640.0, 20.0, np.pi / 4],  # 45 degrees of roll
+            [320.0, 256.0, 640.0, 20.0, np.pi - np.pi / 4],  # 45 degrees of roll the other way
+        ]
+    )
+    iou, height, tilt = line_iou(target, preds, (512, 640))
+    assert torch.allclose(iou[0, :4], torch.tensor([1.0, 1.0, 0.5, 0.0]), atol=1e-4)
+    assert iou[0, 4] == iou[0, 5] < 0.05
+    assert torch.allclose(height, torch.tensor([[1.0, 1.0, 0.5, 0.0, 1.0, 1.0]]), atol=1e-4)
+    assert torch.allclose(tilt[0, :4], torch.ones(4), atol=1e-4)
+    assert torch.equal(tilt[0, 4:], iou[0, 4:])
+
+
 def test_horizon_fill_value():
     """Horizon runs must pad with black unless `fill_value` is set, and other runs must keep the default."""
     from ultralytics.cfg import get_cfg
@@ -1931,10 +1954,29 @@ def test_horizon_fill_value():
 
 
 def test_horizon_val():
-    """The sub-nano horizon model must build from its name and validate."""
+    """Horizon validation must score only the most confident box, by Line IoU, also for height and tilt alone."""
+    from ultralytics.models.yolo.obb import OBBValidator
+    from ultralytics.utils.metrics import ConfusionMatrix
+
+    validator = OBBValidator(args={"horizon": True})
+    shape = {"imgsz": (512, 640), "ori_shape": (512, 640), "ratio_pad": ((1.0, 1.0), (0.0, 0.0))}
+    label = torch.tensor([[320.0, 256.0, 640.0, 15.0, 0.0]])
+    short = torch.tensor([[100.0, 256.0, 50.0, 5.0, 0.0]])  # on the line, but with almost no box overlap
+    low = label + torch.tensor([[0.0, 51.2, 0.0, 0.0, 0.0]])  # 10% of the image height too low, tilt correct
+    for pred, line, height in ((short, True, True), (low, False, False)):
+        batch = {"cls": torch.zeros(1), "bboxes": label, **shape}
+        tp = validator._process_batch({"cls": torch.zeros(1), "bboxes": pred}, batch)
+        assert [bool(tp[k].all()) for k in ("tp", "tp_height", "tp_tilt")] == [line, height, True]
+        matrix = ConfusionMatrix(names={0: "horizon"}, task="obb")
+        matrix.process_batch({"cls": torch.zeros(1), "bboxes": pred, "conf": torch.ones(1)}, batch)
+        assert matrix.matrix[0, 0] == line  # matched by Line IoU too
+    tp = validator._process_batch({"cls": torch.zeros(0), "bboxes": torch.zeros(0, 5)}, batch)  # missed
+    assert all(tp[k].shape == (0, 10) for k in ("tp", "tp_height", "tp_tilt"))
+
     model = YOLO("yolo26p-horizon-obb.yaml")
-    results = model.val(data="dota8.yaml", imgsz=32, plots=False)
-    assert "metrics/mAP50-95(B)" in results.results_dict
+    results = {h: model.val(data="dota8.yaml", imgsz=32, horizon=h, plots=False) for h in (False, True)}
+    assert "metrics/mAP50-95(B)" in results[False].results_dict
+    assert results[True].results_dict["metrics/mAP50-95(H)"] == results[True].fitness
 
 
 @pytest.mark.parametrize("pre_mosaic", [False, True])

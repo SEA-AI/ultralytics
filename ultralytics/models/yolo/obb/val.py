@@ -11,7 +11,7 @@ import torch
 
 from ultralytics.models.yolo.detect import DetectionValidator
 from ultralytics.utils import LOGGER, ops
-from ultralytics.utils.metrics import OBBMetrics
+from ultralytics.utils.metrics import OBBMetrics, line_iou
 from ultralytics.utils.nms import nms_boxes
 
 
@@ -57,7 +57,7 @@ class OBBValidator(DetectionValidator):
         """
         super().__init__(dataloader, save_dir, args, _callbacks)
         self.args.task = "obb"
-        self.metrics = OBBMetrics(iouv=self.iouv)
+        self.metrics = OBBMetrics(iouv=self.iouv, horizon=getattr(self.args, "horizon", False))
 
     def init_metrics(self, model: torch.nn.Module) -> None:
         """Initialize evaluation metrics for YOLO obb validation.
@@ -69,6 +69,22 @@ class OBBValidator(DetectionValidator):
         val = self.data.get(self.args.split, "")  # validation path
         self.is_dota = isinstance(val, str) and "DOTA" in val  # check if dataset is DOTA format
         self.confusion_matrix.task = "obb"  # set confusion matrix task to 'obb'
+
+    def get_desc(self) -> str:
+        """Return a formatted string summarizing class metrics of YOLO model."""
+        return super().get_desc() + "".join(f" {k:>10}" for k in self.metrics.horizon_ap or ())
+
+    def _process_batch(self, preds: dict[str, torch.Tensor], batch: dict[str, Any]) -> dict[str, np.ndarray]:
+        """Return the correct prediction matrix, matched by Line IoU if horizon metrics are on."""
+        if self.metrics.horizon_ap is None:
+            return super()._process_batch(preds, batch)
+        target, pred = (self.scale_preds(x, batch)["bboxes"] for x in (batch, preds))
+        ious = line_iou(target, pred, batch["ori_shape"])
+        batch["iou"] = ious[0]  # for the confusion matrix
+        return {
+            k: self.match_predictions(preds["cls"], batch["cls"], iou).cpu().numpy()
+            for k, iou in zip(("tp", "tp_height", "tp_tilt"), ious)
+        }
 
     def postprocess(self, preds: torch.Tensor) -> list[dict[str, torch.Tensor]]:
         """Postprocess OBB predictions.
@@ -82,6 +98,9 @@ class OBBValidator(DetectionValidator):
         preds = super().postprocess(preds)
         for pred in preds:
             pred["bboxes"] = torch.cat([pred["bboxes"], pred.pop("extra")], dim=-1)  # concatenate angle
+        if self.metrics.horizon_ap is None:
+            return preds
+        preds = [{k: v[:1] for k, v in pred.items()} for pred in preds]  # one horizon, the most confident box
         return preds
 
     def _prepare_batch(self, batch: dict[str, Any]) -> Iterator[dict[str, Any]]:
