@@ -2212,13 +2212,13 @@ class CropBelowHorizon(BaseTransform):
         self.p = p
 
     def __call__(self, labels: dict[str, Any]) -> dict[str, Any]:
-        """Leave 2-10% of the new image height below the center of the horizon with probability `p`."""
+        """Leave 5-15% of the new image height below the center of the horizon with probability `p`."""
         instances = labels["instances"]
         if random.random() >= self.p or not len(instances.segments):
             return labels
         h, w = labels["img"].shape[:2]
         y = instances.segments[0, :, 1].mean() * (h if instances.normalized else 1)
-        new_h = round(y / (1 - random.uniform(0.02, 0.1)))
+        new_h = round(y / (1 - random.uniform(0.05, 0.15)))
         if not 0.25 * h <= new_h < h:
             return labels
         fmt, normalized = instances._bboxes.format, instances.normalized

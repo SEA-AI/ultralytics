@@ -2210,7 +2210,7 @@ def test_crop_below_horizon(tmp_path):
     h, w = labels["img"].shape[:2]
     assert labels["resized_shape"] == (h, w) and w == 200
     cy = labels["instances"].segments[0, :, 1].mean() * h
-    assert abs(cy - 82) < 0.5 and 0.88 < cy / h < 0.99
+    assert abs(cy - 82) < 0.5 and 0.84 < cy / h < 0.96
     assert abs((labels["img"][:, 100, 0] > 120).sum() - cy) < 2  # the label is still on the line
 
 
