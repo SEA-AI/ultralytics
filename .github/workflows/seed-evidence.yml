@@ -1,0 +1,33 @@
+# Runs the new seed test on the code before and after the change. Evidence only, not for merging.
+name: Seed test, before and after
+
+on:
+  push:
+    branches: [claude/project-thread-4nzql4]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: before
+            ref: adecbd41dc759d6f675475ecc9bf48d4b072fdd2
+          - name: after
+            ref: fad51b271f16354033b768f92762a8522c24eac0
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ matrix.ref }}
+      - uses: ultralytics/actions/setup-uv@main
+        with:
+          python-version: "3.13"
+      - run: uv pip install -e . pytest "albumentations>=2.0.8" --torch-backend cpu
+      - name: Run the new test
+        run: pytest -v tests/test_python.py -k 16bit
