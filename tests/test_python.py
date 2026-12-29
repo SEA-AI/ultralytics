@@ -4,6 +4,7 @@ import contextlib
 import csv
 import os
 import platform
+import random
 import shutil
 import tarfile
 import warnings
@@ -2094,6 +2095,22 @@ def test_convert_16bit_to_8bit(augment):
         out = convert_16bit_to_8bit(im, augment=augment)
     assert out.shape == (120, 160, 3) and out.dtype == np.uint8
     assert "ImageCompression" not in str(get_16_to_8_transform(augment))  # `compression` is the only JPEG step
+
+
+def test_convert_16bit_to_8bit_seed():
+    """The same seed must repeat the 16-bit thermal conversions, while each image still gets its own."""
+    pytest.importorskip("albumentations")
+    from ultralytics.data.augment16 import convert_16bit_to_8bit
+
+    im = np.random.default_rng(0).integers(12000, 31000, (120, 160), dtype=np.uint16)
+    state = random.getstate()
+    runs = []
+    for _ in range(2):
+        random.seed(0)
+        runs.append([hash(convert_16bit_to_8bit(im).tobytes()) for _ in range(8)])
+    random.setstate(state)
+    assert runs[0] == runs[1]
+    assert len(set(runs[0])) == 8
 
 
 def test_scale_coords_nonuniform_letterbox():
